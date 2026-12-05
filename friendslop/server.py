@@ -305,14 +305,21 @@ def create_app(service, limits=None, proxies=0):
     def get_scoreboard():
         return jsonify(service.scoreboard())
 
-    @app.get("/v1/teams/<team>/map")
+    @app.get("/v1/map")
     @authenticated
-    def get_team_map(team):
-        team = check_team(service.game, team)
-        if not g.identity.may_see_team(team):
-            raise Forbidden(
-                f"you are on team {g.identity.team.upper()}; you can't see team {team.upper()}'s map"
-            )
+    def get_map():
+        """The map as the caller's team sees it. The admin has no team and names one: ?team=a."""
+        team = parse(api.MapQuery, request.args.to_dict()).team
+        if g.identity.admin:
+            if team is None:
+                raise BadRequest("the admin has no team: say which map with ?team=a or ?team=b")
+            team = check_team(service.game, team)
+        else:
+            if team is not None and team.lower() != g.identity.team:
+                raise Forbidden(
+                    f"you are on team {g.identity.team.upper()}; you can only see your own team's map"
+                )
+            team = g.identity.team
         return jsonify(service.view(team))
 
     @app.get("/v1/events")

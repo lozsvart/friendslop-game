@@ -76,7 +76,7 @@ class AuthTest(ServerTestCase):
             {"Authorization": "Bearer tk_nope"},
             {"Authorization": f"Basic {self.token('alice')}"},
         ):
-            response = self.client.get("/v1/teams/a/map", headers=headers)
+            response = self.client.get("/v1/map", headers=headers)
             self.assertEqual(response.status_code, 401, headers)
             self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
         self.assertEqual(self.client.post("/v1/players/alice/move", json={"steps": ["se"]}).status_code, 401)
@@ -108,12 +108,20 @@ class PermissionTest(ServerTestCase):
             )
         self.assertEqual(self.service.game.players["bob"], (0, 0))
 
-    def test_players_see_only_their_own_teams_map(self):
-        self.assertEqual(self.get("/v1/teams/a/map", who="alice").status_code, 200)
-        response = self.get("/v1/teams/b/map", who="alice")
-        self.assertEqual(response.status_code, 403)
-        self.assertIn("can't see team B's map", response.get_json()["error"])
-        self.assertEqual(self.get("/v1/teams/b/map", who="erin").status_code, 200)
+    def test_players_get_their_own_teams_map_without_naming_it(self):
+        self.assertEqual(self.get("/v1/map", who="alice").get_json()["team"], "a")
+        self.assertEqual(self.get("/v1/map", who="erin").get_json()["team"], "b")
+        self.assertEqual(
+            self.get("/v1/map?team=A", who="alice").get_json()["team"], "a"
+        )  # allowed, changes nothing
+
+    def test_players_cannot_ask_for_the_other_teams_map(self):
+        for query in ("?team=b", "?team=x"):
+            response = self.get(f"/v1/map{query}", who="alice")
+            self.assertEqual(response.status_code, 403, query)
+            self.assertEqual(
+                response.get_json()["error"], "you are on team A; you can only see your own team's map"
+            )
 
     def test_players_get_only_their_own_teams_events(self):
         self.post("/v1/players/alice/move", {"steps": ["se"]}, who="alice")
@@ -125,7 +133,7 @@ class PermissionTest(ServerTestCase):
         self.assertEqual(self.get("/v1/events?team=b", who="alice").status_code, 403)
 
     def test_admin_can_do_everything(self):
-        self.assertEqual(self.get("/v1/teams/b/map", who="admin").status_code, 200)
+        self.assertEqual(self.get("/v1/map?team=b", who="admin").get_json()["team"], "b")
         self.assertEqual(self.post("/v1/players/bob/move", {"steps": ["se"]}, who="admin").status_code, 200)
         self.post("/v1/players/erin/move", {"steps": ["nw"]}, who="erin")
         players = [e["player"] for e in self.get("/v1/events?since=0", who="admin").get_json()["events"]]
@@ -149,15 +157,18 @@ class PermissionTest(ServerTestCase):
 
 
 class GameEndpointTest(ServerTestCase):
-    def test_team_map(self):
-        response = self.get("/v1/teams/A/map")
+    def test_map(self):
+        response = self.get("/v1/map")
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
         self.assertEqual((body["team"], body["version"], body["ap_enabled"]), ("a", 0, True))
         self.assertEqual(body["terrain"][0][:3], "A..")
 
-    def test_unknown_team_is_404(self):
-        response = self.get("/v1/teams/x/map")
+    def test_the_admin_must_name_a_known_team(self):
+        response = self.get("/v1/map", who="admin")
+        self.assertEqual((response.status_code, response.get_json()["code"]), (400, "bad_request"))
+        self.assertIn("?team=a", response.get_json()["error"])
+        response = self.get("/v1/map?team=x", who="admin")
         self.assertEqual((response.status_code, response.get_json()["error"]), (404, "unknown team 'x'"))
         self.assertEqual(self.get("/v1/events?team=x", who="admin").status_code, 404)
 
@@ -175,7 +186,7 @@ class GameEndpointTest(ServerTestCase):
     def test_move_changes_the_map(self):
         response = self.post("/v1/players/alice/move", {"steps": ["SE", "se"]})
         self.assertEqual((response.status_code, response.get_json()["position"]), (200, {"x": 2, "y": 2}))
-        players = self.get("/v1/teams/a/map").get_json()["players"]
+        players = self.get("/v1/map").get_json()["players"]
         self.assertEqual((players[0]["x"], players[0]["y"]), (2, 2))
 
     def test_partly_refused_move_is_200_with_stopped(self):
@@ -204,13 +215,13 @@ class GameEndpointTest(ServerTestCase):
         response = self.post("/v1/players/alice/throw", {"target": "bob"})  # bob is on base, 3 tiles away
         self.assertEqual(response.status_code, 200)
         self.assertIn("who caught it", response.get_json()["message"])
-        self.assertEqual(self.get("/v1/teams/a/map").get_json()["delivered"], ["rope"])
+        self.assertEqual(self.get("/v1/map").get_json()["delivered"], ["rope"])
 
     def test_throw_onto_base_delivers(self):
         self.service.game.players["alice"] = ROPE
         self.post("/v1/players/alice/pick")
         self.assertTrue(self.post("/v1/players/alice/throw", {"target": "base"}).get_json()["ok"])
-        self.assertEqual(self.get("/v1/teams/a/map").get_json()["can_cross"], ["river"])
+        self.assertEqual(self.get("/v1/map").get_json()["can_cross"], ["river"])
 
     def test_throw_to_the_other_team_is_409(self):
         self.service.game.players["erin"] = (1, 1)
@@ -234,7 +245,8 @@ class GameEndpointTest(ServerTestCase):
         self.assertEqual(self.post("/v1/players/alice/command", {}).status_code, 400)
 
     def test_wrong_method_and_unknown_path(self):
-        self.assertEqual(self.client.post("/v1/teams/a/map").status_code, 405)
+        self.assertEqual(self.client.post("/v1/map").status_code, 405)
+        self.assertEqual(self.get("/v1/teams/a/map").status_code, 404)  # the old path is gone
         self.assertEqual(self.client.get("/v1/players/alice/move").status_code, 405)
         self.assertEqual(
             self.client.get("/nope").get_json(), {"ok": False, "error": "not found", "code": "not_found"}

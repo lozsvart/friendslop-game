@@ -85,9 +85,12 @@ class HttpBackendTest(unittest.TestCase):
         alice = self.logged_in("alice")
         self.assertEqual(alice.command("alice", "drop")["ok"], False)
         self.assertEqual(alice.move("alice", ["n"])["stopped"], "alice can't move: edge of the map.")
-        self.assertEqual(alice.view("x")["error"], "unknown team 'x'")
+        self.assertEqual(alice.view()["team"], "a")  # no team needed
+        self.assertEqual(
+            HttpBackend(self.url, token=self.admin_secret).view("x")["error"], "unknown team 'x'"
+        )
         self.assertIn("can't act for bob", alice.move("bob", ["se"])["error"])
-        self.assertIn("can't see team B", alice.view("b")["error"])
+        self.assertIn("you can only see your own team's map", alice.view("b")["error"])
 
     def test_events_are_limited_to_the_players_team(self):
         erin, alice = self.logged_in("erin"), self.logged_in("alice")

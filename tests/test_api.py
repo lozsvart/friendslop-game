@@ -92,9 +92,9 @@ class OpenApiTest(ApiTestCase):
             "AuthResult", self.client.post("/v1/auth", json={"secret": self.secrets["bob"]}).get_json()
         )
         self.assertMatches("Me", self.get("/v1/me").get_json())
-        self.assertMatches("TeamMap", self.get("/v1/teams/a/map").get_json())
+        self.assertMatches("TeamMap", self.get("/v1/map").get_json())
         self.service.game.players["erin"] = (1, 1)  # an enemy in view: listed without AP
-        self.assertMatches("TeamMap", self.get("/v1/teams/a/map").get_json())
+        self.assertMatches("TeamMap", self.get("/v1/map").get_json())
         self.assertMatches(
             "MoveResult", self.post("/v1/players/alice/move", {"steps": ["se", "n", "n"]}).get_json()
         )
@@ -117,7 +117,7 @@ class OpenApiTest(ApiTestCase):
 
 class VersioningTest(ApiTestCase):
     def test_unversioned_paths_are_gone(self):
-        for path in ("/auth", "/me", "/teams/a/map", "/events"):
+        for path in ("/auth", "/me", "/teams/a/map", "/events", "/v1/teams/a/map"):
             self.assertEqual(self.client.get(path).status_code, 404, path)
 
     def test_every_response_names_the_app_version(self):
@@ -131,8 +131,8 @@ class ErrorShapeTest(ApiTestCase):
     def test_codes(self):
         cases = [
             (self.client.get("/v1/me"), 401, "unauthorized"),
-            (self.get("/v1/teams/b/map"), 403, "forbidden"),
-            (self.get("/v1/teams/x/map"), 404, "not_found"),
+            (self.get("/v1/map?team=b"), 403, "forbidden"),
+            (self.get("/v1/map?team=x", "admin"), 404, "not_found"),
             (self.client.delete("/v1/me"), 405, "method_not_allowed"),
             (self.post("/v1/players/alice/move", {"steps": []}), 400, "bad_request"),
             (self.post("/v1/players/alice/drop"), 409, "refused"),

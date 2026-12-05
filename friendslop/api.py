@@ -50,6 +50,12 @@ class NewsSeenRequest(Request):
     version: int = Field(ge=0, description="the version read up to: the 'version' of GET /v1/news")
 
 
+class MapQuery(Request):
+    team: str | None = Field(
+        default=None, description="admin only (and required for the admin): which team's map"
+    )
+
+
 class EventsQuery(Request):
     since: int = Field(default=0, ge=0, description="return events after this version")
     limit: int = Field(default=100, ge=1, le=MAX_EVENTS_PER_READ, description="page size")

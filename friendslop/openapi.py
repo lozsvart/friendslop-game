@@ -168,16 +168,19 @@ def spec():
                     "responses": {"200": _json(api.Scoreboard, "The score"), **_errors(401, 429)},
                 }
             },
-            "/v1/teams/{team}/map": {
+            "/v1/map": {
                 "get": {
-                    "summary": "The map as the team sees it",
+                    "summary": "The map as the caller's team sees it",
+                    "description": "Players get their own team's view. "
+                    "The admin has no team and must name one with ?team=a or ?team=b.",
                     "security": _SECURED,
                     "parameters": [
                         {
                             "name": "team",
-                            "in": "path",
-                            "required": True,
+                            "in": "query",
+                            "required": False,
                             "schema": {"type": "string", "enum": ["a", "b"]},
+                            "description": "admin only (and required for the admin): which team's map",
                         }
                     ],
                     "responses": {"200": _json(api.TeamMap, "The team's view"), **_errors(*_USUAL)},

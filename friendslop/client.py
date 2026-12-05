@@ -56,8 +56,11 @@ class HttpBackend:
     def mark_news_seen(self, player, version):
         return self._call("POST", f"{API}/news/seen", {"version": version})
 
-    def view(self, team):
-        return self._call("GET", f"{API}/teams/{parse.quote(team)}/map")
+    def view(self, team=None):
+        """The map as the logged-in player's team sees it. team is only needed with the admin
+        secret (players always get their own team; naming it is allowed but changes nothing)."""
+        query = f"?{parse.urlencode({'team': team})}" if team else ""
+        return self._call("GET", f"{API}/map{query}")
 
     def events(self, since=0, team=None):
         query = {"since": since, **({"team": team} if team else {})}
