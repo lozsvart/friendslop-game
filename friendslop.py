@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Friendslop prototype: two team-A players moving around the sample map.
+"""Friendslop prototype: move two team-A players around the sample map.
 
-Each command is one "request", like the planned REST API. Game state lives in
-a JSON file between commands, so players can take turns asynchronously.
+    python3 friendslop.py          # continue the saved game (or start one)
+    python3 friendslop.py --new    # start over at base A
 
-    python3 friendslop.py new                 # start a game (players at base A)
-    python3 friendslop.py map                 # team A's view of the map
-    python3 friendslop.py move alice e e se   # move a player step by step
-    python3 friendslop.py status              # player positions
+Keys:
+    w a s d     move up / left / down / right
+    q e z c     move diagonally (up-left, up-right, down-left, down-right)
+    Tab         switch character
+    :           enter a command (Enter runs it, Esc cancels)
+    Esc         save and quit (the game is also saved after every action)
 
-Not in this prototype: AP, items, keys, throwing, stealing, team B.
+Commands:
+    :pick       pick up the item on the character's tile (one item at a time)
+
+Not in this prototype: AP, item effects, keys, throwing, stealing, team B.
 """
 
 import argparse
+import curses
 import json
 import re
 import sys
@@ -30,18 +36,38 @@ BASE_A = (0, 0)
 OBSTACLES = {"~": "river", "#": "rock wall", ":": "chasm"}
 TERRAIN_NAMES = {".": "plains", "f": "forest", "h": "hills", "A": "base A", "B": "base B"}
 ITEM_SYMBOLS = set("rpbR*")
+ITEM_KINDS = {"r": "rope", "p": "pickaxe", "b": "bridge kit", "R": "relic", "*": "item"}
 
-# y grows downward, so north is -1.
-DIRECTIONS = {
-    "n": (0, -1), "ne": (1, -1), "e": (1, 0), "se": (1, 1),
-    "s": (0, 1), "sw": (-1, 1), "w": (-1, 0), "nw": (-1, -1),
+# Named '*' items from sample-map.md (team A's half; team B's are mirrored below).
+_NAMED_ITEMS = {
+    (6, 5): "satchel", (9, 10): "vision lens", (18, 2): "boots", (4, 16): "toolkit",
+    (10, 11): "satchel", (14, 13): "satchel", (11, 14): "vision lens", (13, 10): "vision lens",
 }
+NAMED_ITEMS = {**_NAMED_ITEMS,
+               **{(SIZE - 1 - x, SIZE - 1 - y): n for (x, y), n in _NAMED_ITEMS.items()}}
 
+
+def item_name(pos, sym):
+    return NAMED_ITEMS.get(pos) if sym == "*" and pos in NAMED_ITEMS else ITEM_KINDS[sym]
+
+# y grows downward, so "up" is -1.
+KEYS = {
+    "w": (0, -1), "a": (-1, 0), "s": (0, 1), "d": (1, 0),
+    "q": (-1, -1), "e": (1, -1), "z": (-1, 1), "c": (1, 1),
+}
+TAB = 9
+ESC = 27
+
+
+# --- map and rules -------------------------------------------------------
 
 def load_map(path=MAP_FILE):
-    """Return a list of 25 strings, one per row, from the map code block."""
-    text = path.read_text(encoding="utf-8")
-    block = text.split("```")[1]
+    """Return (grid, items) from the map code block.
+
+    grid is 25 strings of terrain; item tiles become plains, since the map
+    file doesn't say what lies underneath. items maps (x, y) to an item symbol.
+    """
+    block = path.read_text(encoding="utf-8").split("```")[1]
     rows = []
     for line in block.splitlines():
         m = re.match(r"^\s*(\d+)  (\S{%d})\s*$" % SIZE, line)
@@ -49,18 +75,19 @@ def load_map(path=MAP_FILE):
             rows.append(m.group(2))
     if len(rows) != SIZE:
         sys.exit(f"Could not read a {SIZE}x{SIZE} map from {path} (got {len(rows)} rows).")
-    return rows
+    items = {(x, y): ch for y, row in enumerate(rows) for x, ch in enumerate(row)
+             if ch in ITEM_SYMBOLS}
+    grid = ["".join("." if ch in ITEM_SYMBOLS else ch for ch in row) for row in rows]
+    return grid, items
 
 
 def blocked(grid, x, y):
-    if not (0 <= x < SIZE and 0 <= y < SIZE):
-        return True
-    return grid[y][x] in OBSTACLES
+    return not (0 <= x < SIZE and 0 <= y < SIZE) or grid[y][x] in OBSTACLES
 
 
-def try_step(grid, pos, direction):
-    """Return (new_pos, None) or (pos, reason) if the step is not allowed."""
-    dx, dy = DIRECTIONS[direction]
+def try_step(grid, pos, delta):
+    """Return (new_pos, None), or (pos, reason) if the step is not allowed."""
+    dx, dy = delta
     x, y = pos
     nx, ny = x + dx, y + dy
     if not (0 <= nx < SIZE and 0 <= ny < SIZE):
@@ -80,136 +107,242 @@ def reveal(seen, pos):
                 seen.add((vx, vy))
 
 
+def describe(game, pos):
+    sym = game.grid[pos[1]][pos[0]]
+    text = TERRAIN_NAMES.get(sym, sym)
+    if pos in game.items:
+        text += f", {item_name(pos, game.items[pos])} here"
+    return text
+
+
 # --- state ---------------------------------------------------------------
 
-def new_state():
-    seen = set()
-    reveal(seen, BASE_A)
-    return {"players": {p: list(BASE_A) for p in PLAYERS}, "seen": sorted(seen)}
+class Game:
+    """Everything that is saved between sessions, plus the static map."""
+
+    def __init__(self, grid, map_items, new=False):
+        self.grid = grid
+        if new or not STATE_FILE.exists():
+            self.players = {p: BASE_A for p in PLAYERS}
+            self.seen = set()
+            reveal(self.seen, BASE_A)
+            self.items = dict(map_items)          # (x, y) -> symbol, items lying on the map
+            self.carrying = {p: None for p in PLAYERS}  # name -> item name or None
+            return
+        raw = json.loads(STATE_FILE.read_text())
+        self.players = {p: tuple(xy) for p, xy in raw["players"].items()}
+        self.seen = {tuple(xy) for xy in raw["seen"]}
+        # Saves from before items existed: start with every item in place.
+        self.items = ({(x, y): s for x, y, s in raw["items"]} if "items" in raw
+                      else dict(map_items))
+        self.carrying = raw.get("carrying", {p: None for p in self.players})
+
+    def save(self):
+        STATE_FILE.write_text(json.dumps({
+            "players": {p: list(xy) for p, xy in self.players.items()},
+            "seen": sorted(list(xy) for xy in self.seen),
+            "items": sorted([x, y, s] for (x, y), s in self.items.items()),
+            "carrying": self.carrying,
+        }))
 
 
-def load_state():
-    if not STATE_FILE.exists():
-        sys.exit("No game yet. Start one with:  python3 friendslop.py new")
-    raw = json.loads(STATE_FILE.read_text())
-    players = {p: tuple(xy) for p, xy in raw["players"].items()}
-    seen = {tuple(xy) for xy in raw["seen"]}
-    return players, seen
+# --- commands (typed after ':') --------------------------------------------
+
+def cmd_pick(game, player, args):
+    pos = game.players[player]
+    held = game.carrying.get(player)
+    if pos not in game.items:
+        return f"{player}: there is nothing to pick up here."
+    if held:
+        return f"{player} is already carrying a {held}. One item at a time."
+    name = item_name(pos, game.items.pop(pos))
+    game.carrying[player] = name
+    game.save()
+    return f"{player} picked up the {name}."
 
 
-def save_state(players, seen):
-    data = {"players": {p: list(xy) for p, xy in players.items()},
-            "seen": sorted(list(xy) for xy in seen)}
-    STATE_FILE.write_text(json.dumps(data))
+COMMANDS = {"pick": cmd_pick}
 
 
-# --- rendering -----------------------------------------------------------
+def run_command(game, player, line):
+    words = line.split()
+    if not words:
+        return ""
+    fn = COMMANDS.get(words[0].lower())
+    if fn is None:
+        return f"Not a command: {words[0]}  (commands: {', '.join(COMMANDS)})"
+    return fn(game, player, words[1:])
 
-def render(grid, players, seen, reveal_all=False):
-    markers = {}
-    for i, (name, pos) in enumerate(players.items(), 1):
-        markers.setdefault(pos, []).append(str(i))
-    out = ["    " + "".join(str(x % 10) for x in range(SIZE))]
+
+# --- terminal UI ---------------------------------------------------------
+
+# colour pair ids
+C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE = range(1, 10)
+
+
+def setup_colors():
+    if not curses.has_colors():
+        return
+    curses.start_color()
+    curses.use_default_colors()
+    pairs = {
+        C_PLAINS: (curses.COLOR_WHITE, -1),
+        C_ROUGH: (curses.COLOR_GREEN, -1),
+        C_RIVER: (curses.COLOR_BLUE, -1),
+        C_WALL: (curses.COLOR_RED, -1),
+        C_CHASM: (curses.COLOR_MAGENTA, -1),
+        C_BASE: (curses.COLOR_CYAN, -1),
+        C_ITEM: (curses.COLOR_YELLOW, -1),
+        C_PLAYER: (curses.COLOR_BLACK, curses.COLOR_WHITE),
+        C_ACTIVE: (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+    }
+    for pid, (fg, bg) in pairs.items():
+        curses.init_pair(pid, fg, bg)
+
+
+def tile_attr(sym):
+    if sym in ".":
+        pid = C_PLAINS
+    elif sym in "fh":
+        pid = C_ROUGH
+    elif sym == "~":
+        pid = C_RIVER
+    elif sym == "#":
+        pid = C_WALL
+    elif sym == ":":
+        pid = C_CHASM
+    elif sym in "AB":
+        pid = C_BASE
+    else:
+        pid = C_ITEM
+    attr = curses.color_pair(pid) if curses.has_colors() else 0
+    return attr | (curses.A_DIM if sym == "." else 0)
+
+
+def draw(scr, game, active, message, prompt=None):
+    scr.erase()
+    names = list(game.players)
+    need_h, need_w = SIZE + 9, SIZE * 2 + 4
+    h, w = scr.getmaxyx()
+    if h < need_h or w < need_w:
+        scr.addstr(0, 0, f"Make the terminal at least {need_w}x{need_h} (now {w}x{h}).")
+        scr.refresh()
+        return
+
+    # column header
+    scr.addstr(0, 4, " ".join(str(x % 10) for x in range(SIZE)), curses.A_DIM)
+    occupants = {}
+    for i, name in enumerate(names):
+        occupants.setdefault(game.players[name], []).append(i)
+
     for y in range(SIZE):
-        row = []
+        scr.addstr(y + 1, 0, f"{y:2d}", curses.A_DIM)
         for x in range(SIZE):
-            here = markers.get((x, y))
+            col = 4 + x * 2
+            here = occupants.get((x, y))
             if here:
-                row.append(here[0] if len(here) == 1 else "@")
-            elif reveal_all or (x, y) in seen:
-                row.append(grid[y][x])
+                label = str(here[0] + 1) if len(here) == 1 else "@"
+                pid = C_ACTIVE if names.index(active) in here else C_PLAYER
+                attr = (curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE)
+                scr.addstr(y + 1, col, label, attr | curses.A_BOLD)
+            elif (x, y) in game.seen:
+                sym = game.items.get((x, y), game.grid[y][x])
+                scr.addstr(y + 1, col, sym, tile_attr(sym))
+
+    row = SIZE + 2
+    for i, name in enumerate(names):
+        pos = game.players[name]
+        marker = ">" if name == active else " "
+        attr = curses.A_BOLD if name == active else 0
+        held = game.carrying.get(name) or "-"
+        line = f"{marker} {i + 1} {name:6s} {str(pos):9s} carrying: {held:12s} {describe(game, pos)}"
+        scr.addstr(row + i, 0, line[: w - 1], attr)
+    row += len(names) + 1
+    if prompt is not None:
+        scr.addstr(row, 0, (":" + prompt)[: w - 1])
+        curses.curs_set(1)
+    else:
+        scr.addstr(row, 0, message[: w - 1])
+        curses.curs_set(0)
+    scr.addstr(row + 1, 0, "wasd move  qezc diagonal  Tab switch  : command  Esc quit",
+               curses.A_DIM)
+    scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
+               curses.A_DIM)
+    if prompt is not None:
+        scr.move(row, min(len(prompt) + 1, w - 1))
+    scr.refresh()
+
+
+def read_command(scr, game, active):
+    """Vim-style command line. Returns the typed text, or None if cancelled."""
+    text = ""
+    while True:
+        draw(scr, game, active, "", prompt=text)
+        key = scr.get_wch()
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            return text
+        if key == "\x1b":
+            return None
+        if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+            if not text:  # backspace on an empty line leaves command mode, like vim
+                return None
+            text = text[:-1]
+        elif isinstance(key, str) and key.isprintable():
+            text += key
+
+
+def run(scr, game):
+    curses.curs_set(0)
+    setup_colors()
+    names = list(game.players)
+    active = names[0]
+    message = f"{active}'s turn. Explore!"
+
+    while True:
+        draw(scr, game, active, message)
+        key = scr.getch()
+        if key in (ESC, 3):  # Esc or Ctrl-C
+            return
+        if key == TAB or key == curses.KEY_BTAB:
+            step = -1 if key == curses.KEY_BTAB else 1
+            active = names[(names.index(active) + step) % len(names)]
+            message = f"Switched to {active}."
+            continue
+        if key == curses.KEY_RESIZE:
+            continue
+        ch = chr(key).lower() if 0 <= key < 256 else ""
+        if ch == ":":
+            line = read_command(scr, game, active)
+            message = "" if line is None else run_command(game, active, line)
+        elif ch in KEYS:
+            pos, reason = try_step(game.grid, game.players[active], KEYS[ch])
+            if reason:
+                message = f"{active} can't move: {reason}."
             else:
-                row.append(" ")
-        out.append(f"{y:2d}  " + "".join(row))
-    legend = ", ".join(f"{i}={n}" for i, n in enumerate(players, 1))
-    out.append("")
-    out.append(f"{legend}, @=several players. Blank = not seen yet.")
-    out.append(". plains  f forest  h hills  ~ river  # rock wall  : chasm  "
-               "A/B bases  r p b R * items (not usable yet)")
-    return "\n".join(out)
-
-
-def describe(grid, pos):
-    x, y = pos
-    sym = grid[y][x]
-    if sym in ITEM_SYMBOLS:
-        return "an item (not usable in this prototype)"
-    return TERRAIN_NAMES.get(sym, sym)
-
-
-# --- commands ------------------------------------------------------------
-
-def cmd_new(args, grid):
-    if STATE_FILE.exists() and not args.force:
-        sys.exit(f"A game already exists ({STATE_FILE.name}). Use 'new --force' to restart.")
-    state = new_state()
-    STATE_FILE.write_text(json.dumps(state))
-    print(f"New game. {' and '.join(PLAYERS)} start at base A {BASE_A}.\n")
-    players, seen = load_state()
-    print(render(grid, players, seen))
-
-
-def cmd_map(args, grid):
-    players, seen = load_state()
-    print(render(grid, players, seen, reveal_all=args.all))
-
-
-def cmd_status(args, grid):
-    players, _ = load_state()
-    for name, pos in players.items():
-        print(f"{name:6s} at {pos} on {describe(grid, pos)}")
-
-
-def cmd_move(args, grid):
-    players, seen = load_state()
-    name = args.player.lower()
-    if name not in players:
-        sys.exit(f"Unknown player '{args.player}'. Players: {', '.join(players)}")
-    bad = [d for d in args.steps if d.lower() not in DIRECTIONS]
-    if bad:
-        sys.exit(f"Unknown direction(s): {' '.join(bad)}. Use: {' '.join(DIRECTIONS)}")
-
-    pos = players[name]
-    taken = 0
-    reason = None
-    for d in args.steps:
-        pos, reason = try_step(grid, pos, d.lower())
-        if reason:
-            break
-        taken += 1
-        reveal(seen, pos)
-    players[name] = pos
-    save_state(players, seen)
-
-    print(f"{name} took {taken}/{len(args.steps)} steps and is at {pos} on {describe(grid, pos)}.")
-    if reason:
-        print(f"Stopped: {reason}.")
-    print()
-    print(render(grid, players, seen))
+                game.players[active] = pos
+                reveal(game.seen, pos)
+                game.save()
+                message = f"{active} moved to {pos}."
+                if pos in game.items:
+                    message += f" There is a {item_name(pos, game.items[pos])} here (:pick)."
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Friendslop movement prototype.")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    p = sub.add_parser("new", help="start a new game")
-    p.add_argument("--force", action="store_true", help="overwrite an existing game")
-    p.set_defaults(func=cmd_new)
-
-    p = sub.add_parser("map", help="show team A's map")
-    p.add_argument("--all", action="store_true", help="ignore fog of war (debug)")
-    p.set_defaults(func=cmd_map)
-
-    p = sub.add_parser("status", help="show player positions")
-    p.set_defaults(func=cmd_status)
-
-    p = sub.add_parser("move", help="move a player: move <player> <dir> [<dir> ...]")
-    p.add_argument("player", help=" or ".join(PLAYERS))
-    p.add_argument("steps", nargs="+", metavar="dir", help=" ".join(DIRECTIONS))
-    p.set_defaults(func=cmd_move)
-
+    parser.add_argument("--new", action="store_true", help="start a new game at base A")
     args = parser.parse_args(argv)
-    args.func(args, load_map())
+
+    grid, map_items = load_map()
+    game = Game(grid, map_items, new=args.new)
+    game.save()
+    if hasattr(curses, "set_escdelay"):
+        curses.set_escdelay(25)
+    try:
+        curses.wrapper(run, game)
+    except KeyboardInterrupt:
+        pass
+    game.save()
+    print("Game saved. Run again to continue, or with --new to start over.")
 
 
 if __name__ == "__main__":
