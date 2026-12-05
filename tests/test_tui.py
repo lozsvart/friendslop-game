@@ -4,11 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import tui
-from client import BackendUnavailable
-from service import GameService
+from friendslop import tui
+from friendslop.client import BackendUnavailable
+from friendslop.service import GameService
+from friendslop.views import team_map
 from tests.helpers import FOREST, GRID, MAP_ITEMS, ROPE, give, new_game
-from views import team_map
 
 
 def view_of(game):
@@ -32,8 +32,10 @@ class TextFromViewTest(unittest.TestCase):
         game.seen.add(ROPE)  # a player's own tile is always seen in a real game
         give(game, "alice", "relic")
         view = view_of(game)
-        self.assertEqual(tui.player_line(view, 0, view["players"][0], "alice"),
-                         "> 1 alice  (3, 2)    AP 20  carrying: relic (w3)   plains, rope here")
+        self.assertEqual(
+            tui.player_line(view, 0, view["players"][0], "alice"),
+            "> 1 alice  (3, 2)    AP 20  carrying: relic (w3)   plains, rope here",
+        )
         game.ap_enabled = False
         view = view_of(game)
         self.assertNotIn("AP", tui.player_line(view, 1, view["players"][1], "alice"))
@@ -43,9 +45,11 @@ class TextFromViewTest(unittest.TestCase):
         self.assertEqual(tui.status_line(view_of(game)), "Day 1  Relics 0/4  AP cap 40  Vision 2")
         game.delivered += ["rope", "satchel", "satchel", "relic", "relic", "relic", "relic"]
         game.unlocked |= {"~", ":"}
-        self.assertEqual(tui.status_line(view_of(game)),
-                         "Day 1  Relics 4/4  TEAM A WON!  AP cap 50  Vision 2  "
-                         "Delivered: rope, 2x satchel, 4x relic.  Can cross: chasms, rivers.")
+        self.assertEqual(
+            tui.status_line(view_of(game)),
+            "Day 1  Relics 4/4  TEAM A WON!  AP cap 50  Vision 2  "
+            "Delivered: rope, 2x satchel, 4x relic.  Can cross: chasms, rivers.",
+        )
 
     def test_action_message(self):
         self.assertEqual(tui.action_message({"messages": ["a.", "b."], "stopped": "c."}), "a. b. c.")
@@ -126,8 +130,16 @@ class VimKeysTest(SessionTestCase):
             self.session.press(ch)
 
     def test_every_vim_key_moves_in_its_direction(self):
-        expected = {"h": (4, 5), "j": (5, 6), "k": (5, 4), "l": (6, 5),
-                    "y": (4, 4), "u": (6, 4), "b": (4, 6), "n": (6, 6)}
+        expected = {
+            "h": (4, 5),
+            "j": (5, 6),
+            "k": (5, 4),
+            "l": (6, 5),
+            "y": (4, 4),
+            "u": (6, 4),
+            "b": (4, 6),
+            "n": (6, 6),
+        }
         for key, pos in expected.items():
             self.service.game.players["alice"] = (5, 5)
             self.session.press(key)
@@ -161,9 +173,10 @@ class VimKeysTest(SessionTestCase):
     def test_count_stops_at_an_obstacle(self):
         self.press("9l")  # chasm at (7,0)
         self.assertEqual(self.alice(), (6, 0))
-        self.assertEqual(self.session.message,
-                         "alice moved to (6, 0) (-1 AP, 14 left). [6/9 steps] "
-                         "alice can't move: chasm at (7,0).")
+        self.assertEqual(
+            self.session.message,
+            "alice moved to (6, 0) (-1 AP, 14 left). [6/9 steps] alice can't move: chasm at (7,0).",
+        )
 
     def test_multi_digit_count_is_capped(self):
         self.press("12")
@@ -194,12 +207,18 @@ class VimKeysTest(SessionTestCase):
             self.assertFalse(tui.is_quit(line), line)
 
     def test_multi_step_message_keeps_deliveries_on_the_way(self):
-        result = {"messages": ["alice moved to (0, 0). The rope is delivered to base A! X.",
-                               "alice moved to (1, 0).", "alice moved to (2, 0)."],
-                  "stopped": None}
-        self.assertEqual(tui.action_message(result, 3),
-                         "alice moved to (0, 0). The rope is delivered to base A! X. "
-                         "alice moved to (2, 0). [3 steps]")
+        result = {
+            "messages": [
+                "alice moved to (0, 0). The rope is delivered to base A! X.",
+                "alice moved to (1, 0).",
+                "alice moved to (2, 0).",
+            ],
+            "stopped": None,
+        }
+        self.assertEqual(
+            tui.action_message(result, 3),
+            "alice moved to (0, 0). The rope is delivered to base A! X. alice moved to (2, 0). [3 steps]",
+        )
 
 
 class FakeScreen:
@@ -217,7 +236,7 @@ class FakeScreen:
 
     def addstr(self, y, x, s, attr=0):
         row = self.lines.get(y, "")
-        row = row.ljust(x) + s + row[x + len(s):]
+        row = row.ljust(x) + s + row[x + len(s) :]
         self.lines[y] = row
 
     def move(self, y, x):
@@ -240,13 +259,16 @@ class FakeScreen:
 class PromptRedrawTest(SessionTestCase):
     def test_outside_changes_redraw_while_typing_a_command(self):
         from unittest import mock
+
         scr = FakeScreen(["t", lambda: self.service.end_day(client="api"), "u", "\x1b"])
-        with mock.patch.object(tui.curses, "has_colors", return_value=False), \
-                mock.patch.object(tui.curses, "curs_set"):
+        with (
+            mock.patch.object(tui.curses, "has_colors", return_value=False),
+            mock.patch.object(tui.curses, "curs_set"),
+        ):
             self.assertIsNone(tui.read_command(scr, self.session))
         screen = scr.text()
         self.assertIn("Day 2  Relics 0/4", screen)  # redrawn after the outside change
-        self.assertIn(":tu", screen)                # and the typed text was kept
+        self.assertIn(":tu", screen)  # and the typed text was kept
 
 
 if __name__ == "__main__":

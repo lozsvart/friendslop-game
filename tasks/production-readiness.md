@@ -13,6 +13,19 @@ But it only implements part of the design. It also runs as a single-user localho
 
 This plan lists the gaps and orders the work into phases. Each phase ends with something playable and tested.
 
+## Status
+
+| Phase | Status |
+|---|---|
+| 0. Foundations | **Done** (2026-12-05) |
+| 1. Complete the core game | not started |
+| 2. Persistence (SQLite) | not started |
+| 3. Identity and access | not started |
+| 4. API for real use | not started |
+| 5. Deployment and operations | not started |
+| 6. Player experience and docs | not started |
+| 7. Playtest and harden | not started |
+
 ## What is missing
 
 ### A. Gameplay (design doc vs. prototype)
@@ -53,20 +66,35 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - The terminal client can't log in, pick its player or team, or remember a server and token.
   - It isn't installable as a package.
 - **Engineering:**
-  - Python 3.9 is past end of life.
-  - No `pyproject.toml` or locked dependencies.
-  - No CI, linter, type checks or coverage.
+  - ~~Python 3.9 is past end of life.~~ Done in Phase 0: Python 3.12.
+  - ~~No `pyproject.toml` or locked dependencies.~~ Done in Phase 0.
+  - ~~No CI, linter, type checks or coverage.~~ Done in Phase 0.
   - No structured logging, metrics or error reporting.
 - **Docs:** no player guide (how to join or what to do each day), no API reference, no operations runbook.
 
 ## Phases
 
-### Phase 0: Foundations (small, do first)
-- Move to Python 3.12+.
-- Add `pyproject.toml` (package `friendslop`, console scripts `friendslop` and `friendslop-server`) and a lock file (`uv` or `pip-tools`).
-- Add `ruff` (lint and format), `mypy` on the core modules, and coverage.
-- Add GitHub Actions to run tests, lint and types on every push or pull request.
-- Inject a clock: a `now()` parameter on the service, so time-based rules (daily AP reset, cooldowns, deadline) can be tested.
+### Phase 0: Foundations (small, do first): **done**
+- [x] Move to Python 3.12+.
+  - Python 3.12 is pinned in `.python-version`, with `requires-python = ">=3.12"`.
+- [x] Add `pyproject.toml` (package `friendslop`, console scripts `friendslop` and `friendslop-server`) and a lock file (`uv` or `pip-tools`).
+  - The modules moved into the `friendslop/` package, with the sample map at `friendslop/maps/`.
+  - `python -m friendslop` works too.
+  - Flask is the optional `server` extra; the terminal client needs only the standard library.
+  - The lock file is `uv.lock` (uv), which replaces `requirements.txt`.
+  - The save file defaults to the current directory, with a `--state` option on both commands.
+- [x] Add `ruff` (lint and format), `mypy` on the core modules, and coverage.
+  - Configured in `pyproject.toml`. The whole code base is ruff-formatted.
+  - `mypy` (with `check_untyped_defs`) covers `rules`, `mapfile`, `game`, `storage`, `text`, `commands`, `views` and `service`.
+  - Typing fix: refusal exceptions now declare their fields.
+  - Coverage was 84% at the start, and the floor is 83%. Most uncovered code is curses drawing and the entry points.
+- [x] Add GitHub Actions to run tests, lint and types on every push or pull request.
+  - `.github/workflows/ci.yml` runs `uv sync --locked`, then lint, the format check, mypy, and the tests with coverage.
+  - Every step was checked locally on a clean copy of the repo. The workflow hasn't run on GitHub yet: the repo has no remote.
+- [x] Inject a clock: a `now()` parameter on the service, so time-based rules (daily AP reset, cooldowns, deadline) can be tested.
+  - `GameService(clock=...)` provides `service.now()`, which defaults to UTC now.
+  - Events record their `time`.
+  - Tests use `FakeClock` from `tests/helpers.py`.
 
 ### Phase 1: Complete the core game (pure logic in `rules.py` / `game.py`, unit-tested first)
 1. **Teams.**

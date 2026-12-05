@@ -7,8 +7,8 @@ import threading
 import unittest
 from pathlib import Path
 
-from client import BackendUnavailable, HttpBackend
-from service import GameService
+from friendslop.client import BackendUnavailable, HttpBackend
+from friendslop.service import GameService
 from tests.helpers import GRID, MAP_ITEMS
 
 HAS_FLASK = importlib.util.find_spec("flask") is not None
@@ -25,8 +25,11 @@ class HttpBackendTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import logging
+
         from werkzeug.serving import make_server
-        from server import create_app
+
+        from friendslop.server import create_app
+
         logging.getLogger("werkzeug").setLevel(logging.ERROR)  # no request log in test output
         cls.tmp = tempfile.TemporaryDirectory()
         cls.service = GameService(Path(cls.tmp.name) / "state.json", GRID, MAP_ITEMS)

@@ -10,9 +10,9 @@ While no key is pressed, it polls for events so changes made by other clients
 
 import curses
 
-from client import BackendUnavailable
-from rules import ITEM_TYPES, OBSTACLES, TERRAIN_NAMES
-from views import UNSEEN
+from .client import BackendUnavailable
+from .rules import ITEM_TYPES, OBSTACLES, TERRAIN_NAMES
+from .views import UNSEEN
 
 TEAM = "a"
 POLL_MS = 300
@@ -22,8 +22,14 @@ POLL_MS = 300
 #   h + l
 #   b j n
 KEYS = {
-    "h": "w", "j": "s", "k": "n", "l": "e",
-    "y": "nw", "u": "ne", "b": "sw", "n": "se",
+    "h": "w",
+    "j": "s",
+    "k": "n",
+    "l": "e",
+    "y": "nw",
+    "u": "ne",
+    "b": "sw",
+    "n": "se",
 }
 MAX_COUNT = 99
 QUIT_COMMANDS = {"q", "q!", "wq", "x", "quit"}
@@ -37,6 +43,7 @@ C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE 
 
 
 # --- session: what the terminal knows about the game ------------------------
+
 
 class Session:
     """The latest view of the game plus the message line, kept up to date from a backend."""
@@ -153,6 +160,7 @@ def format_events(events):
 
 # --- text derived from a view ------------------------------------------------
 
+
 def tile_at(view, pos):
     return view["terrain"][pos[1]][pos[0]]
 
@@ -177,8 +185,9 @@ def player_line(view, i, player, active):
     held = player["carrying"]
     held = f"{held['name']} (w{held['weight']})" if held else "-"
     ap = f"AP {player['ap']:2d}  " if view["ap_enabled"] else ""
-    return (f"{marker} {i + 1} {player['name']:6s} {str(pos):9s} {ap}"
-            f"carrying: {held:12s} {describe(view, pos)}")
+    return (
+        f"{marker} {i + 1} {player['name']:6s} {str(pos):9s} {ap}carrying: {held:12s} {describe(view, pos)}"
+    )
 
 
 def status_line(view):
@@ -186,8 +195,10 @@ def status_line(view):
     ap = f"AP cap {view['ap_cap']}" if view["ap_enabled"] else "AP off"
     relics = view["relics"]
     won = "  TEAM A WON!" if relics["won"] else ""
-    line = (f"Day {view['day']}  Relics {relics['delivered']}/{relics['to_win']}{won}  "
-            f"{ap}  Vision {view['vision_radius']}")
+    line = (
+        f"Day {view['day']}  Relics {relics['delivered']}/{relics['to_win']}{won}  "
+        f"{ap}  Vision {view['vision_radius']}"
+    )
     if view["delivered"]:
         counts = {}
         for name in view["delivered"]:
@@ -199,6 +210,7 @@ def status_line(view):
 
 
 # --- curses ------------------------------------------------------------------
+
 
 def play(backend):
     """Run the UI until the player quits."""
@@ -339,7 +351,7 @@ def draw(scr, session, prompt=None):
             if here:
                 label = str(here[0] + 1) if len(here) == 1 else "@"
                 pid = C_ACTIVE if names.index(active) in here else C_PLAYER
-                attr = (curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE)
+                attr = curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE
                 scr.addstr(y + 1, col, label, attr | curses.A_BOLD)
             else:
                 sym = items.get((x, y), view["terrain"][y][x])
@@ -358,8 +370,7 @@ def draw(scr, session, prompt=None):
         scr.addstr(row, 0, session.message[: w - 1])
         curses.curs_set(0)
     scr.addstr(row + 1, 0, HELP, curses.A_DIM)
-    scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
-               curses.A_DIM)
+    scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items", curses.A_DIM)
     scr.addstr(row + 3, 0, status_line(view)[: w - 1])
     if prompt is not None:
         scr.move(row, min(len(prompt) + 1, w - 1))

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from service import GameService
+from friendslop.service import GameService
 from tests.helpers import GRID, MAP_ITEMS, ROPE
 
 HAS_FLASK = importlib.util.find_spec("flask") is not None
@@ -14,7 +14,8 @@ HAS_FLASK = importlib.util.find_spec("flask") is not None
 @unittest.skipUnless(HAS_FLASK, "Flask isn't installed: .venv/bin/pip install -r requirements.txt")
 class ServerTest(unittest.TestCase):
     def setUp(self):
-        from server import create_app
+        from friendslop.server import create_app
+
         self.tmp = tempfile.TemporaryDirectory()
         self.service = GameService(Path(self.tmp.name) / "state.json", GRID, MAP_ITEMS)
         self.client = create_app(self.service).test_client()

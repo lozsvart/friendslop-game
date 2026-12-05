@@ -1,8 +1,8 @@
-#!/usr/bin/env python3
-"""REST API for the game. The server owns the game: it keeps it in memory,
-saves after every change, and terminals connect to it as clients.
+"""REST API for the game (the `friendslop-server` command). The server owns the
+game: it keeps it in memory, saves after every change, and terminals connect to
+it as clients.
 
-    .venv/bin/python server.py [--host 127.0.0.1] [--port 8000] [--state PATH] [--new] [--no-ap]
+    friendslop-server [--host 127.0.0.1] [--port 8000] [--state PATH] [--new] [--no-ap]
 
 See README.md for the endpoints and examples.
 """
@@ -13,14 +13,12 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request
 
-from game import UnknownPlayer
-from mapfile import MapError, load_map
-from service import BadRequest, GameLocked, GameService
-from views import TeamNotInGame, UnknownTeam
+from .game import UnknownPlayer
+from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
+from .service import BadRequest, GameLocked, GameService
+from .views import TeamNotInGame, UnknownTeam
 
-HERE = Path(__file__).resolve().parent
-MAP_FILE = HERE / "sample-map.txt"
-STATE_FILE = HERE / "friendslop-state.json"
+STATE_FILE = Path("friendslop-state.json")  # in the current directory
 
 
 def create_app(service):
@@ -81,7 +79,7 @@ def create_app(service):
     def post_move(name):
         steps = body().get("steps")
         if not isinstance(steps, list):
-            raise BadRequest("expected {\"steps\": [\"ne\", \"e\", ...]}")
+            raise BadRequest('expected {"steps": ["ne", "e", ...]}')
         return reply(service.move(name, [str(s).lower() for s in steps], client()))
 
     @app.post("/players/<name>/pick")
@@ -100,7 +98,7 @@ def create_app(service):
     def post_command(name):
         line = body().get("line")
         if not isinstance(line, str):
-            raise BadRequest("expected {\"line\": \"throw base\"}")
+            raise BadRequest('expected {"line": "throw base"}')
         return reply(service.command(name, line, client()))
 
     @app.post("/turn")
@@ -111,7 +109,9 @@ def create_app(service):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Friendslop REST API (owns the game).")
+    parser = argparse.ArgumentParser(
+        prog="friendslop-server", description="Friendslop REST API (owns the game)."
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--state", default=str(STATE_FILE), help="save file")
@@ -119,9 +119,8 @@ def main(argv=None):
     parser.add_argument("--no-ap", action="store_true", help="every action is free")
     args = parser.parse_args(argv)
     try:
-        grid, map_items = load_map(MAP_FILE)
-        service = GameService(Path(args.state), grid, map_items,
-                              ap_enabled=not args.no_ap, new=args.new)
+        grid, map_items = load_map(SAMPLE_MAP_FILE)
+        service = GameService(Path(args.state), grid, map_items, ap_enabled=not args.no_ap, new=args.new)
     except (MapError, GameLocked) as e:
         sys.exit(str(e))
     try:

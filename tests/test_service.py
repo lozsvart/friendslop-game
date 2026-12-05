@@ -4,9 +4,9 @@ import threading
 import unittest
 from pathlib import Path
 
-from game import UnknownPlayer
-from service import BadRequest, GameLocked, GameService
-from tests.helpers import GRID, MAP_ITEMS, ROPE
+from friendslop.game import UnknownPlayer
+from friendslop.service import BadRequest, GameLocked, GameService
+from tests.helpers import GRID, MAP_ITEMS, ROPE, FakeClock
 
 
 class ServiceTestCase(unittest.TestCase):
@@ -20,6 +20,7 @@ class ServiceTestCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def make_service(self, **kwargs):
+        self.clock = kwargs.setdefault("clock", FakeClock())
         return GameService(self.state, GRID, MAP_ITEMS, **kwargs)
 
     def saved(self):
@@ -117,25 +118,49 @@ class CommandTest(ServiceTestCase):
 
 
 class EventTest(ServiceTestCase):
-    def test_events_record_client_player_and_message(self):
+    def test_events_record_time_client_player_and_message(self):
         self.service.move("alice", ["se"], client="api")
+        self.clock.advance(hours=1)
         self.service.end_day()
         events = self.service.events(0)
         self.assertEqual(events["version"], 2)
-        self.assertEqual(events["events"], [
-            {"version": 1, "client": "api", "player": "alice",
-             "message": "alice moved to (1, 1) (-1 AP, 19 left)."},
-            {"version": 2, "client": "local", "player": None,
-             "message": "Day 2 begins. AP: alice 39, bob 40 (cap 40)."},
-        ])
+        self.assertEqual(
+            events["events"],
+            [
+                {
+                    "version": 1,
+                    "time": "2026-12-07T09:00:00+00:00",
+                    "client": "api",
+                    "player": "alice",
+                    "message": "alice moved to (1, 1) (-1 AP, 19 left).",
+                },
+                {
+                    "version": 2,
+                    "time": "2026-12-07T10:00:00+00:00",
+                    "client": "local",
+                    "player": None,
+                    "message": "Day 2 begins. AP: alice 39, bob 40 (cap 40).",
+                },
+            ],
+        )
 
     def test_since_returns_only_newer_events(self):
         self.service.move("alice", ["se", "se", "se"])
         self.assertEqual([e["version"] for e in self.service.events(1)["events"]], [2, 3])
         self.assertEqual(self.service.events(3)["events"], [])
 
+    def test_default_clock_is_utc_now(self):
+        from datetime import UTC, datetime
+
+        from friendslop.service import utc_now
+
+        now = utc_now()
+        self.assertEqual(now.tzinfo, UTC)
+        self.assertLess(abs((datetime.now(UTC) - now).total_seconds()), 5)
+
     def test_old_events_are_dropped(self):
-        import service as service_module
+        from friendslop import service as service_module
+
         old, service_module.MAX_EVENTS = service_module.MAX_EVENTS, 3
         try:
             for _ in range(5):
@@ -156,7 +181,7 @@ class ConcurrencyTest(ServiceTestCase):
                 self.service.move(player, ["nw"])
 
         threads = [threading.Thread(target=back_and_forth, args=(p,)) for p in ("alice", "bob")]
-        threads +=[threading.Thread(target=lambda: [self.service.end_day() for _ in range(50)])]
+        threads += [threading.Thread(target=lambda: [self.service.end_day() for _ in range(50)])]
         for t in threads:
             t.start()
         for t in threads:

@@ -32,8 +32,12 @@ class HttpBackend:
 
     def _call(self, method, path, payload=None):
         data = None if payload is None else json.dumps(payload).encode()
-        req = request.Request(self.url + path, data=data, method=method, headers={
-            "Content-Type": "application/json", "X-Client": self.client_id})
+        req = request.Request(
+            self.url + path,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json", "X-Client": self.client_id},
+        )
         try:
             with request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read())

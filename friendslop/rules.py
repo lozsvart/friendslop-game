@@ -22,15 +22,27 @@ PICK_COST, DROP_COST, THROW_COST = 1, 0, 2
 # Weights of the keys and relics come from the design doc; it doesn't give the
 # others yet, so they weigh 1.
 ITEM_TYPES = {
-    "rope": ("r", 1), "pickaxe": ("p", 2), "bridge kit": ("b", 2), "relic": ("R", 3),
-    "satchel": ("*", 1), "vision lens": ("*", 1), "boots": ("*", 1), "toolkit": ("*", 1),
+    "rope": ("r", 1),
+    "pickaxe": ("p", 2),
+    "bridge kit": ("b", 2),
+    "relic": ("R", 3),
+    "satchel": ("*", 1),
+    "vision lens": ("*", 1),
+    "boots": ("*", 1),
+    "toolkit": ("*", 1),
 }
 MAX_THROW = 7
 
 # y grows downward, so north is -1.
 DIRECTIONS = {
-    "n": (0, -1), "ne": (1, -1), "e": (1, 0), "se": (1, 1),
-    "s": (0, 1), "sw": (-1, 1), "w": (-1, 0), "nw": (-1, -1),
+    "n": (0, -1),
+    "ne": (1, -1),
+    "e": (1, 0),
+    "se": (1, 1),
+    "s": (0, 1),
+    "sw": (-1, 1),
+    "w": (-1, 0),
+    "nw": (-1, -1),
 }
 
 # Reasons try_step can refuse a step.

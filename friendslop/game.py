@@ -7,19 +7,34 @@ both into messages.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple
 
-from rules import (
-    AP_CAP, AP_PER_DAY, BASE_A, DELIVERY_UNLOCKS, DIRECTIONS, DROP_COST, PICK_COST, PLAYERS,
-    RELICS_TO_WIN, SATCHEL_AP_BONUS, THROW_COST, VISION_RADIUS, king_distance, make_item,
-    move_cost, reveal, throw_range, try_step,
+from .rules import (
+    AP_CAP,
+    AP_PER_DAY,
+    BASE_A,
+    DELIVERY_UNLOCKS,
+    DIRECTIONS,
+    DROP_COST,
+    PICK_COST,
+    PLAYERS,
+    RELICS_TO_WIN,
+    SATCHEL_AP_BONUS,
+    THROW_COST,
+    VISION_RADIUS,
+    king_distance,
+    make_item,
+    move_cost,
+    reveal,
+    throw_range,
+    try_step,
 )
 
-Pos = Tuple[int, int]
+Pos = tuple[int, int]
 BASE = "base"  # throw target meaning base A
 
 
 # --- delivery effects ------------------------------------------------------
+
 
 @dataclass
 class Unlocked:
@@ -40,8 +55,8 @@ class ApCapUp:
 class RelicCounted:
     count: int
     day: int
-    won_now: bool       # this relic was the winning one
-    already_won: bool   # the team had won before this relic
+    won_now: bool  # this relic was the winning one
+    already_won: bool  # the team had won before this relic
 
 
 @dataclass
@@ -49,14 +64,18 @@ class NoEffect:
     pass
 
 
+Effect = Unlocked | VisionUp | ApCapUp | RelicCounted | NoEffect
+
+
 @dataclass
 class Delivered:
     item: dict
-    effect: object
+    effect: Effect
 
 
 # --- results ---------------------------------------------------------------
 # cost is the AP charged (0 when AP is off); ap_left is what the player has after.
+
 
 @dataclass
 class Moved:
@@ -64,8 +83,8 @@ class Moved:
     to: Pos
     cost: int
     ap_left: int
-    item_here: Optional[dict] = None
-    delivery: Optional[Delivered] = None
+    item_here: dict | None = None
+    delivery: Delivered | None = None
 
 
 @dataclass
@@ -93,18 +112,19 @@ class Thrown:
     target: str  # a player name, or BASE
     cost: int
     ap_left: int
-    delivery: Optional[Delivered] = None
+    delivery: Delivered | None = None
 
 
 @dataclass
 class DayStarted:
     day: int
-    ap: Dict[str, int]
+    ap: dict[str, int]
     ap_cap: int
     ap_enabled: bool
 
 
 # --- refusals --------------------------------------------------------------
+
 
 class ActionRefused(Exception):
     """An action that isn't allowed. The game state is unchanged."""
@@ -114,65 +134,85 @@ class ActionRefused(Exception):
         super().__init__(", ".join(f"{k}={v!r}" for k, v in fields.items()))
 
 
+# Each subclass declares the fields it is raised with, e.g. Blocked(player=..., reason=...).
+
+
 class Blocked(ActionRefused):
-    """player, reason (rules.EDGE / OBSTACLE / SQUEEZE), target (the tile), obstacle (symbol or None)"""
+    player: str
+    reason: str  # rules.EDGE / OBSTACLE / SQUEEZE
+    target: Pos  # the tile the player tried to step onto
+    obstacle: str | None  # obstacle symbol, for OBSTACLE
 
 
 class NotEnoughAp(ActionRefused):
-    """player, cost, have, action ('move' / 'pick' / 'drop' / 'throw'), target (tile for a move)"""
+    player: str
+    cost: int
+    have: int
+    action: str  # 'move' / 'pick' / 'drop' / 'throw'
+    target: Pos | None  # the tile, for a move
 
 
 class NothingHere(ActionRefused):
-    """player"""
+    player: str
 
 
 class AlreadyCarrying(ActionRefused):
-    """player, item"""
+    player: str
+    item: dict
 
 
 class NotCarrying(ActionRefused):
-    """player, action ('drop' / 'throw')"""
+    player: str
+    action: str  # 'drop' / 'throw'
 
 
 class TileOccupied(ActionRefused):
-    """player, item (the one already on the tile)"""
+    player: str
+    item: dict  # the one already on the tile
 
 
 class OutOfRange(ActionRefused):
-    """player, item, distance, reach, target (player name or BASE)"""
+    player: str
+    item: dict
+    distance: int
+    reach: int
+    target: str  # player name or BASE
 
 
 class CatcherBusy(ActionRefused):
-    """player, target, item (what the target already carries)"""
+    player: str
+    target: str
+    item: dict  # what the target already carries
 
 
 class SelfThrow(ActionRefused):
-    """player"""
+    player: str
 
 
 class UnknownPlayer(ActionRefused):
-    """name"""
+    name: str
 
 
 # --- the game --------------------------------------------------------------
 
+
 @dataclass
 class Game:
-    grid: list                      # 25 strings of terrain
-    players: Dict[str, Pos]
-    seen: set                       # tiles team A has seen
-    items: Dict[Pos, dict]          # items lying on the map; one per tile
-    carrying: Dict[str, Optional[dict]]
+    grid: list  # 25 strings of terrain
+    players: dict[str, Pos]
+    seen: set  # tiles team A has seen
+    items: dict[Pos, dict]  # items lying on the map; one per tile
+    carrying: dict[str, dict | None]
     delivered: list = field(default_factory=list)  # names of items delivered to base A
-    unlocked: set = field(default_factory=set)     # obstacle symbols the team can cross
-    ap: Dict[str, int] = field(default_factory=dict)
+    unlocked: set = field(default_factory=set)  # obstacle symbols the team can cross
+    ap: dict[str, int] = field(default_factory=dict)
     day: int = 1
-    ap_enabled: bool = True         # a setting for this run, not part of the saved game
+    ap_enabled: bool = True  # a setting for this run, not part of the saved game
 
     @classmethod
     def new(cls, grid, map_items, ap_enabled=True, players=PLAYERS):
         """A fresh game: everyone at base A with 20 AP, all items in place."""
-        seen = set()
+        seen: set[Pos] = set()
         reveal(seen, BASE_A)
         return cls(
             grid=grid,
@@ -216,8 +256,14 @@ class Game:
         cost = self._charge(player, move_cost(self.grid, to, self.carrying[player]), "move", to)
         self.players[player] = to
         reveal(self.seen, to, self.vision_radius)
-        return Moved(player, to, cost, self.ap[player], item_here=self.items.get(to),
-                     delivery=self._deliver_if_home(player))
+        return Moved(
+            player,
+            to,
+            cost,
+            self.ap[player],
+            item_here=self.items.get(to),
+            delivery=self._deliver_if_home(player),
+        )
 
     def pick(self, player):
         self._check_player(player)
@@ -264,8 +310,9 @@ class Game:
         cost = self._charge(player, THROW_COST, "throw")
         self.carrying[target] = held
         self.carrying[player] = None
-        return Thrown(player, held, dist, target, cost, self.ap[player],
-                      delivery=self._deliver_if_home(target))  # catcher standing on the base
+        return Thrown(
+            player, held, dist, target, cost, self.ap[player], delivery=self._deliver_if_home(target)
+        )  # catcher standing on the base
 
     def end_day(self):
         """Simulate the daily reset: every player gets AP_PER_DAY more, up to the cap."""
@@ -286,8 +333,7 @@ class Game:
         if not self.ap_enabled or cost == 0:
             return 0
         if self.ap[player] < cost:
-            raise NotEnoughAp(player=player, cost=cost, have=self.ap[player],
-                              action=action, target=target)
+            raise NotEnoughAp(player=player, cost=cost, have=self.ap[player], action=action, target=target)
         self.ap[player] -= cost
         return cost
 
@@ -311,6 +357,7 @@ class Game:
         """Record an item arriving at base A and apply its effect."""
         name = item["name"]
         already_won = self.won
+        effect: Effect
         self.delivered.append(name)
         if name in DELIVERY_UNLOCKS:
             self.unlocked.add(DELIVERY_UNLOCKS[name])
@@ -322,8 +369,9 @@ class Game:
         elif name == "satchel":
             effect = ApCapUp(self.ap_cap)
         elif name == "relic":
-            effect = RelicCounted(self.relics_delivered, self.day,
-                                  won_now=self.won and not already_won, already_won=already_won)
+            effect = RelicCounted(
+                self.relics_delivered, self.day, won_now=self.won and not already_won, already_won=already_won
+            )
         else:
             effect = NoEffect()
         return Delivered(item, effect)

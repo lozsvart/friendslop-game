@@ -3,8 +3,8 @@
 import json
 import os
 
-from game import Game
-from rules import AP_PER_DAY, make_item
+from .game import Game
+from .rules import AP_PER_DAY, make_item
 
 
 def to_dict(game):

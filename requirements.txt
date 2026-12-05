@@ -1,2 +1,0 @@
-# Only needed for server.py; the terminal game uses the standard library.
-flask>=3.0,<4

@@ -1,16 +1,28 @@
 import unittest
 from collections import deque
 
-import game as g
-from rules import BASE_A, DIRECTIONS
+from friendslop import game as g
+from friendslop.rules import BASE_A, DIRECTIONS
 from tests.helpers import (
-    BOOTS, BRIDGE_KIT, FOREST, LENS, PICKAXE, PLAINS, RELIC, ROPE, SATCHEL, give, new_game, snapshot,
+    BOOTS,
+    BRIDGE_KIT,
+    FOREST,
+    LENS,
+    PICKAXE,
+    PLAINS,
+    RELIC,
+    ROPE,
+    SATCHEL,
+    give,
+    new_game,
+    snapshot,
 )
 
 
 def reachable(game, start, goal):
     """Can a player walk from start to goal with the team's current unlocks?"""
-    from rules import try_step
+    from friendslop.rules import try_step
+
     todo, seen = deque([start]), {start}
     while todo:
         pos = todo.popleft()

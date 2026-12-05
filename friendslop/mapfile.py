@@ -9,7 +9,11 @@ rock wall, so it can't start a comment) and blank lines are ignored.
     x y name        one item per line, e.g. "10 1 relic" or "2 17 bridge kit"
 """
 
-from rules import ITEM_TYPES, SIZE, TERRAIN_SYMBOLS, on_map
+from pathlib import Path
+
+from .rules import ITEM_TYPES, SIZE, TERRAIN_SYMBOLS, on_map
+
+SAMPLE_MAP_FILE = Path(__file__).resolve().parent / "maps" / "sample-map.txt"
 
 
 class MapError(Exception):
@@ -31,7 +35,7 @@ def parse_map(text, source="map"):
 
     grid is 25 strings of terrain. items maps (x, y) to an item name.
     """
-    sections = {}
+    sections: dict[str, list[tuple[int, str]]] = {}
     current = None
     for n, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
@@ -59,13 +63,16 @@ def _parse_terrain(lines, source):
             raise MapError(f"row {y} has {len(row)} tiles, expected {SIZE}.", n, source)
         bad = set(row) - TERRAIN_SYMBOLS
         if bad:
-            raise MapError(f"row {y} has unknown terrain {' '.join(sorted(bad))}. "
-                           f"Items go in the [items] section.", n, source)
+            raise MapError(
+                f"row {y} has unknown terrain {' '.join(sorted(bad))}. Items go in the [items] section.",
+                n,
+                source,
+            )
     return [row for _, row in lines]
 
 
 def _parse_items(lines, source):
-    items = {}
+    items: dict[tuple[int, int], str] = {}
     for n, text in lines:
         parts = text.split(maxsplit=2)
         if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):

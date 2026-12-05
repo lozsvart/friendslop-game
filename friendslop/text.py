@@ -1,7 +1,7 @@
 """Turning game results and refusals into messages for players."""
 
-import game as g
-from rules import OBSTACLES, RELICS_TO_WIN, TERRAIN_NAMES
+from . import game as g
+from .rules import OBSTACLES, RELICS_TO_WIN, TERRAIN_NAMES
 
 
 def message(result):
@@ -34,6 +34,7 @@ def _tiles(n):
 
 # --- results ---------------------------------------------------------------
 
+
 def _moved(r):
     text = f"{r.player} moved to {r.to}{ap_note(r.cost, r.ap_left)}."
     if r.item_here:
@@ -54,10 +55,10 @@ def _dropped(r):
 def _thrown(r):
     note = ap_note(r.cost, r.ap_left)
     if r.target == g.BASE:
-        return (f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} onto base A{note}. "
-                + delivery(r.delivery))
-    text = (f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} to {r.target}, "
-            f"who caught it{note}.")
+        return f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} onto base A{note}. " + delivery(
+            r.delivery
+        )
+    text = f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} to {r.target}, who caught it{note}."
     if r.delivery:
         text += " " + delivery(r.delivery)
     return text
@@ -70,8 +71,13 @@ def _day_started(r):
     return f"Day {r.day} begins. AP: {summary} (cap {r.ap_cap})."
 
 
-_RESULTS = {g.Moved: _moved, g.Picked: _picked, g.Dropped: _dropped, g.Thrown: _thrown,
-            g.DayStarted: _day_started}
+_RESULTS = {
+    g.Moved: _moved,
+    g.Picked: _picked,
+    g.Dropped: _dropped,
+    g.Thrown: _thrown,
+    g.DayStarted: _day_started,
+}
 
 
 def delivery(d):
@@ -104,7 +110,8 @@ def refusal(e):
         if e.reason == "edge":
             why = "edge of the map"
         elif e.reason == "obstacle":
-            why = f"{OBSTACLES[e.obstacle]} at ({e.target[0]},{e.target[1]})"
+            name = OBSTACLES.get(e.obstacle or "", "obstacle")
+            why = f"{name} at ({e.target[0]},{e.target[1]})"
         else:
             why = "can't squeeze diagonally between two obstacles"
         return f"{e.player} can't move: {why}."
@@ -121,8 +128,10 @@ def refusal(e):
         return f"There is already a {e.item['name']} here. Only one item per tile."
     if isinstance(e, g.OutOfRange):
         who = "Base A" if e.target == g.BASE else e.target
-        return (f"{who} is {e.distance} tiles away; a {e.item['name']} "
-                f"(weight {e.item['weight']}) only flies {e.reach}.")
+        return (
+            f"{who} is {e.distance} tiles away; a {e.item['name']} "
+            f"(weight {e.item['weight']}) only flies {e.reach}."
+        )
     if isinstance(e, g.CatcherBusy):
         return f"The throw fails: {e.target} is already carrying a {e.item['name']}."
     if isinstance(e, g.SelfThrow):

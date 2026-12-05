@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import storage
+from friendslop import storage
 from tests.helpers import GRID, MAP_ITEMS, ROOT, ROPE, give, new_game
 
 
@@ -44,8 +44,9 @@ class StorageTest(unittest.TestCase):
 
     def test_oldest_save_format_loads(self):
         # Before items, AP and days existed.
-        self.path.write_text(json.dumps({"players": {"alice": [1, 1], "bob": [0, 0]},
-                                         "seen": [[0, 0], [1, 1]]}))
+        self.path.write_text(
+            json.dumps({"players": {"alice": [1, 1], "bob": [0, 0]}, "seen": [[0, 0], [1, 1]]})
+        )
         game = self.load()
         self.assertEqual(len(game.items), 25)
         self.assertEqual(game.ap, {"alice": 20, "bob": 20})
@@ -53,14 +54,20 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(game.players["alice"], (1, 1))
 
     def test_symbol_items_and_name_carrying_load(self):
-        self.path.write_text(json.dumps({
-            "players": {"alice": [0, 0], "bob": [0, 0]}, "seen": [[0, 0]],
-            "items": [[10, 1, "R"], [6, 5, "*"], [7, 7, "?"]],
-            "carrying": {"alice": "pickaxe", "bob": None},
-        }))
+        self.path.write_text(
+            json.dumps(
+                {
+                    "players": {"alice": [0, 0], "bob": [0, 0]},
+                    "seen": [[0, 0]],
+                    "items": [[10, 1, "R"], [6, 5, "*"], [7, 7, "?"]],
+                    "carrying": {"alice": "pickaxe", "bob": None},
+                }
+            )
+        )
         game = self.load()
-        self.assertEqual({p: i["name"] for p, i in game.items.items()},
-                         {(10, 1): "relic", (6, 5): "satchel"})  # (7,7) isn't on the map: dropped
+        self.assertEqual(
+            {p: i["name"] for p, i in game.items.items()}, {(10, 1): "relic", (6, 5): "satchel"}
+        )  # (7,7) isn't on the map: dropped
         self.assertEqual(game.carrying["alice"]["weight"], 2)
 
     def test_real_save_file_loads(self):

@@ -12,15 +12,20 @@ Every method returns plain JSON-ready dicts:
 
 import fcntl
 import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
 
-import storage
-import text
-from commands import CommandError, run_command
-from game import ActionRefused, Game, UnknownPlayer
-from rules import DIRECTIONS
-from views import team_map
+from . import storage, text
+from .commands import CommandError, run_command
+from .game import ActionRefused, Game, UnknownPlayer
+from .rules import DIRECTIONS
+from .views import team_map
 
 MAX_EVENTS = 500
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 class GameLocked(Exception):
@@ -32,9 +37,22 @@ class BadRequest(ValueError):
 
 
 class GameService:
-    def __init__(self, state_file, grid, map_items, ap_enabled=True, new=False, client_id="local"):
+    def __init__(
+        self,
+        state_file,
+        grid,
+        map_items,
+        ap_enabled=True,
+        new=False,
+        client_id="local",
+        clock: Callable[[], datetime] = utc_now,
+    ):
         self.state_file = state_file
         self.client_id = client_id  # default client name for events from this process
+        # Where time comes from. Time-based rules (daily AP reset, cooldowns, the
+        # deadline) must call self.now() rather than datetime.now(), so tests can
+        # inject a fake clock.
+        self.now = clock
         self._lock = threading.Lock()
         self._file_lock = _lock_file(state_file)
         if new or not state_file.exists():
@@ -43,7 +61,7 @@ class GameService:
             self.game = storage.load(state_file, grid, map_items, ap_enabled=ap_enabled)
         storage.save(self.game, state_file)
         self.version = 0
-        self._events = []
+        self._events: list[dict] = []
 
     def close(self):
         """Release the save so another process can open it."""
@@ -65,8 +83,7 @@ class GameService:
         """Events newer than version since. A since above the current version means
         the client saw an earlier run of the server; it should reload."""
         with self._lock:
-            return {"version": self.version,
-                    "events": [e for e in self._events if e["version"] > since]}
+            return {"version": self.version, "events": [e for e in self._events if e["version"] > since]}
 
     # --- actions -----------------------------------------------------------
 
@@ -88,8 +105,13 @@ class GameService:
             if messages:
                 storage.save(self.game, self.state_file)
             x, y = self.game.players[player]
-            return {"ok": stopped is None, "messages": messages, "stopped": stopped,
-                    "position": {"x": x, "y": y}, "version": self.version}
+            return {
+                "ok": stopped is None,
+                "messages": messages,
+                "stopped": stopped,
+                "position": {"x": x, "y": y},
+                "version": self.version,
+            }
 
     def command(self, player, line, client=None):
         """Run a ':' command line (pick, drop, throw [who|base], turn) as player."""
@@ -132,8 +154,15 @@ class GameService:
 
     def _record(self, player, message, client):
         self.version += 1
-        self._events.append({"version": self.version, "client": client or self.client_id,
-                             "player": player, "message": message})
+        self._events.append(
+            {
+                "version": self.version,
+                "time": self.now().isoformat(),
+                "client": client or self.client_id,
+                "player": player,
+                "message": message,
+            }
+        )
         del self._events[:-MAX_EVENTS]
         return message
 
@@ -145,6 +174,5 @@ def _lock_file(state_file):
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         handle.close()
-        raise GameLocked("the game is already open in another process; "
-                         "connect to it with --server") from None
+        raise GameLocked("the game is already open in another process; connect to it with --server") from None
     return handle

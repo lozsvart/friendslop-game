@@ -1,13 +1,14 @@
 """Shared test helpers: the sample map and fresh games built from it."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from game import Game
-from mapfile import load_map
-from rules import make_item
+from friendslop.game import Game
+from friendslop.mapfile import SAMPLE_MAP_FILE, load_map
+from friendslop.rules import make_item
 
 ROOT = Path(__file__).resolve().parent.parent
-SAMPLE_MAP = ROOT / "sample-map.txt"
+SAMPLE_MAP = SAMPLE_MAP_FILE
 
 GRID, MAP_ITEMS = load_map(SAMPLE_MAP)
 
@@ -37,7 +38,28 @@ def give(game, player, name):
     return game.carrying[player]
 
 
+class FakeClock:
+    """A clock for GameService(clock=...) that only moves when told to."""
+
+    def __init__(self, start=datetime(2026, 12, 7, 9, 0, tzinfo=UTC)):
+        self.time = start
+
+    def __call__(self):
+        return self.time
+
+    def advance(self, **kwargs):
+        self.time += timedelta(**kwargs)
+
+
 def snapshot(game):
     """A copy of everything an action could change, to check refusals change nothing."""
-    return (dict(game.players), set(game.seen), dict(game.items), dict(game.carrying),
-            list(game.delivered), set(game.unlocked), dict(game.ap), game.day)
+    return (
+        dict(game.players),
+        set(game.seen),
+        dict(game.items),
+        dict(game.carrying),
+        list(game.delivered),
+        set(game.unlocked),
+        dict(game.ap),
+        game.day,
+    )

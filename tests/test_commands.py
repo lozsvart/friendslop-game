@@ -1,7 +1,7 @@
 import unittest
 
-import game as g
-from commands import CommandError, run_command
+from friendslop import game as g
+from friendslop.commands import CommandError, run_command
 from tests.helpers import ROPE, give, new_game
 
 

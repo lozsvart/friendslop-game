@@ -2,4 +2,6 @@ friendslop-state.json
 __pycache__/
 .venv/
 *.tmp
-*.lock
+*.json.lock
+.coverage
+htmlcov/

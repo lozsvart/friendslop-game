@@ -4,20 +4,34 @@ A playable prototype of the Friendslop game (see [`friendslop-game-design.md`](f
 
 Not in this prototype yet: stealing, outposts, team B, and the 14-day deadline.
 
+## Setup
+
+The project uses [uv](https://docs.astral.sh/uv/) and Python 3.12+ (pinned in `.python-version`). uv installs the right Python and the locked dependencies (`uv.lock`):
+
+```
+brew install uv                  # or see the uv docs for other systems
+uv sync --all-extras             # creates .venv with Python 3.12, the server extra and dev tools
+```
+
+`uv run <command>` runs a command inside that environment.
+
 ## Playing in the terminal
 
-The terminal game needs only Python 3 (standard library).
+The terminal game and client need only the standard library; Flask is only for the server (the `server` extra).
 
 ```
-python3 friendslop.py            # continue the saved game (or start one)
-python3 friendslop.py --new      # start over at base A
-python3 friendslop.py --no-ap    # play without action points (nothing costs AP)
-python3 friendslop.py --server http://127.0.0.1:8000   # play a game that server.py runs
+uv run friendslop                # continue the saved game (or start one)
+uv run friendslop --new          # start over at base A
+uv run friendslop --no-ap        # play without action points (nothing costs AP)
+uv run friendslop --state PATH   # use another save file
+uv run friendslop --server http://127.0.0.1:8000   # play a game that friendslop-server runs
 ```
+
+`python -m friendslop` works too.
 
 Without `--server`, the terminal runs the game itself (local mode). With `--server`, the server owns the game and the terminal is one of its clients. Changes made through the REST API or other terminals show up within a fraction of a second.
 
-The game is saved to `friendslop-state.json` after every action. Only one process can have the save open at a time: local mode refuses to start while the server has the game open.
+The game is saved to `friendslop-state.json` in the current directory after every action. Only one process can have the save open at a time: local mode refuses to start while the server has the game open.
 
 ### Keys (vim style)
 
@@ -66,14 +80,13 @@ b j n
 
 ## REST API
 
-The server needs Flask; the terminal game doesn't.
+The server needs Flask (the `server` extra, installed by `uv sync --all-extras`); the terminal game doesn't.
 
 ```
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python server.py [--host 127.0.0.1] [--port 8000] [--state PATH] [--new] [--no-ap]
+uv run friendslop-server [--host 127.0.0.1] [--port 8000] [--state PATH] [--new] [--no-ap]
 ```
 
-The server owns the game: it keeps it in memory, saves after every change, and terminals connect to it as clients with `python3 friendslop.py --server http://127.0.0.1:8000`. `--new` and `--no-ap` are server options in this mode.
+The server owns the game: it keeps it in memory, saves after every change, and terminals connect to it as clients with `uv run friendslop --server http://127.0.0.1:8000`. `--new` and `--no-ap` are server options in this mode.
 
 All endpoints use JSON. Refused actions answer 409 with `{"ok": false, "error": ...}`. Unknown players and teams answer 404, and malformed requests answer 400.
 
@@ -100,7 +113,7 @@ There is no authentication yet, so the server only listens on localhost unless `
 
 ## Map files
 
-The map is read from `sample-map.txt`. It has two sections. Lines starting with `;` are comments (`#` is a rock wall, so it can't start a comment), and blank lines are ignored.
+The map is read from `friendslop/maps/sample-map.txt`. It has two sections. Lines starting with `;` are comments (`#` is a rock wall, so it can't start a comment), and blank lines are ignored.
 
 ```
 [terrain]
@@ -122,6 +135,8 @@ Item names: rope, pickaxe, bridge kit, relic, satchel, vision lens, boots, toolk
 
 ## Code layout
 
+Everything is in the `friendslop` package:
+
 | File | Contents |
 |---|---|
 | `rules.py` | constants and pure helpers (movement, ranges, costs) |
@@ -135,11 +150,21 @@ Item names: rope, pickaxe, bridge kit, relic, satchel, vision lens, boots, toolk
 | `server.py` | REST API over `service.py` (Flask) |
 | `client.py` | HTTP client for `server.py` (standard library only) |
 | `tui.py` | the curses terminal UI; draws from views, local or over HTTP |
-| `friendslop.py` | the terminal game's entry point |
+| `cli.py` | the terminal game's entry point (`friendslop` command; also `python -m friendslop`) |
+| `maps/sample-map.txt` | the sample map |
 
-## Tests
+Tests are in `tests/`; the production-readiness plan is in [`tasks/production-readiness.md`](tasks/production-readiness.md).
+
+## Development checks
+
+These are the same checks CI runs on every push and pull request (`.github/workflows/ci.yml`):
 
 ```
-python3 -m unittest              # everything except the API tests (skipped without Flask)
-.venv/bin/python -m unittest     # everything, including the API tests
+uv run ruff check .              # lint
+uv run ruff format .             # format (CI runs it with --check)
+uv run mypy                      # type-check the core modules (listed in pyproject.toml)
+uv run python -m unittest        # tests
+uv run coverage run -m unittest && uv run coverage report   # tests with coverage; fails below 83%
 ```
+
+Time-based rules must take the time from `GameService.now()`, not `datetime.now()`. Tests pass a `FakeClock` (`tests/helpers.py`) to control time.

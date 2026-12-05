@@ -1,7 +1,15 @@
 import unittest
 
-from rules import (
-    EDGE, OBSTACLE, SQUEEZE, king_distance, make_item, move_cost, reveal, throw_range, try_step,
+from friendslop.rules import (
+    EDGE,
+    OBSTACLE,
+    SQUEEZE,
+    king_distance,
+    make_item,
+    move_cost,
+    reveal,
+    throw_range,
+    try_step,
 )
 from tests.helpers import FOREST, GRID, PLAINS
 
@@ -15,7 +23,7 @@ class TryStepTest(unittest.TestCase):
         self.assertEqual(try_step(GRID, (24, 24), (1, 1)), ((24, 24), EDGE))
 
     def test_each_obstacle_blocks(self):
-        self.assertEqual(try_step(GRID, (6, 0), (1, 0)), ((6, 0), OBSTACLE))    # chasm (7,0)
+        self.assertEqual(try_step(GRID, (6, 0), (1, 0)), ((6, 0), OBSTACLE))  # chasm (7,0)
         self.assertEqual(try_step(GRID, (15, 0), (1, 0)), ((15, 0), OBSTACLE))  # river (16,0)
         self.assertEqual(try_step(GRID, (17, 5), (1, 0)), ((17, 5), OBSTACLE))  # rock wall (18,5)
 

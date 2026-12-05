@@ -1,6 +1,6 @@
 import unittest
 
-from mapfile import MapError, parse_map
+from friendslop.mapfile import MapError, parse_map
 from tests.helpers import GRID, MAP_ITEMS, SAMPLE_MAP
 
 SAMPLE_TEXT = SAMPLE_MAP.read_text()
@@ -60,12 +60,14 @@ class MapErrorTest(unittest.TestCase):
         self.assertMapError("3  2   rope", "rope at 3 2", "expected 'x y name'", line=38)
 
     def test_item_symbol_in_terrain(self):
-        self.assertMapError("A......:.....:..~........", "A..r...:.....:..~........",
-                            "unknown terrain r", line=7)
+        self.assertMapError(
+            "A......:.....:..~........", "A..r...:.....:..~........", "unknown terrain r", line=7
+        )
 
     def test_row_too_short(self):
-        self.assertMapError("A......:.....:..~........", "A......:.....:..~.......",
-                            "row 0 has 24 tiles", line=7)
+        self.assertMapError(
+            "A......:.....:..~........", "A......:.....:..~.......", "row 0 has 24 tiles", line=7
+        )
 
     def test_missing_row(self):
         self.assertMapError("A......:.....:..~........\n", "", "needs 25 rows, found 24")

@@ -1,8 +1,8 @@
 import unittest
 
-from rules import SIZE
+from friendslop.rules import SIZE
+from friendslop.views import UNSEEN, TeamNotInGame, UnknownTeam, team_map
 from tests.helpers import RELIC, ROPE, give, new_game
-from views import UNSEEN, TeamNotInGame, UnknownTeam, team_map
 
 
 class TeamMapTest(unittest.TestCase):
@@ -35,10 +35,13 @@ class TeamMapTest(unittest.TestCase):
         give(game, "alice", "relic")
         game.ap["alice"] = 12
         players = team_map(game, "a")["players"]
-        self.assertEqual(players, [
-            {"name": "alice", "x": 4, "y": 2, "ap": 12, "carrying": {"name": "relic", "weight": 3}},
-            {"name": "bob", "x": 0, "y": 0, "ap": 20, "carrying": None},
-        ])
+        self.assertEqual(
+            players,
+            [
+                {"name": "alice", "x": 4, "y": 2, "ap": 12, "carrying": {"name": "relic", "weight": 3}},
+                {"name": "bob", "x": 0, "y": 0, "ap": 20, "carrying": None},
+            ],
+        )
 
     def test_carried_item_is_not_listed_on_the_map(self):
         game = new_game(alice=RELIC)
@@ -73,6 +76,7 @@ class TeamMapTest(unittest.TestCase):
 
     def test_view_does_not_change_the_game(self):
         from tests.helpers import snapshot
+
         game = new_game()
         before = snapshot(game)
         team_map(game, "a")

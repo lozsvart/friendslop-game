@@ -1,13 +1,13 @@
 """The ':' command line: parsing typed commands and running them on a Game.
 
-    :pick           pick up the item on the character's tile
-    :drop           drop the carried item
-    :throw [who]    throw to a teammate by name or number; with one teammate 'who' can be left out
-    :throw base     throw onto base A (also ':throw a')
-    :turn           end the day
+:pick           pick up the item on the character's tile
+:drop           drop the carried item
+:throw [who]    throw to a teammate by name or number; with one teammate 'who' can be left out
+:throw base     throw onto base A (also ':throw a')
+:turn           end the day
 """
 
-from game import BASE
+from .game import BASE
 
 
 class CommandError(Exception):
