@@ -1,7 +1,8 @@
 """The curses terminal UI.
 
-The UI talks to a backend: either a local service.GameService or a
-client.HttpBackend connected to server.py. Both offer view(team), events(since),
+The UI plays one team. It talks to a backend: either a local
+service.GameService or a client.HttpBackend connected to server.py. Both offer
+view(team), events(since, team),
 move(player, steps) and command(player, line), and both return the same dicts,
 so this module draws only from that data and never touches a Game directly.
 While no key is pressed, it polls for events so changes made by other clients
@@ -14,7 +15,7 @@ from .client import BackendUnavailable
 from .rules import ITEM_TYPES, OBSTACLES, TERRAIN_NAMES
 from .views import UNSEEN
 
-TEAM = "a"
+DEFAULT_TEAM = "a"
 POLL_MS = 300
 
 # Vim / roguelike movement keys -> rules.DIRECTIONS names.
@@ -39,7 +40,7 @@ CTRL_C = 3
 HELP = "hjkl move  yubn diagonal  5l repeat  Tab switch  : command  :q quit"
 
 # colour pair ids
-C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE = range(1, 10)
+C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE, C_ENEMY = range(1, 11)
 
 
 # --- session: what the terminal knows about the game ------------------------
@@ -48,13 +49,14 @@ C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE 
 class Session:
     """The latest view of the game plus the message line, kept up to date from a backend."""
 
-    def __init__(self, backend):
+    def __init__(self, backend, team=DEFAULT_TEAM):
         self.backend = backend
-        self.view = backend.view(TEAM)
+        self.team = team
+        self.view = backend.view(team)
         self.version = self.view["version"]  # last event seen
-        self.names = [p["name"] for p in self.view["players"]]
+        self.names = [p["name"] for p in own_players(self.view)]
         self.active = self.names[0]
-        self.message = f"{self.active}'s turn. Explore!"
+        self.message = f"Team {team.upper()}: {self.active}'s turn. Explore!"
         self.online = True
         self.count = ""  # digits typed before a movement key, e.g. "5" for 5l
 
@@ -92,7 +94,7 @@ class Session:
     def poll(self):
         """Check for changes by other clients. Returns True if the screen needs redrawing."""
         try:
-            changes = self.backend.events(self.version)
+            changes = self.backend.events(self.version, self.team)
         except BackendUnavailable:
             if self.online:
                 self.online = False
@@ -125,7 +127,7 @@ class Session:
 
     def _reload(self):
         try:
-            self.view = self.backend.view(TEAM)
+            self.view = self.backend.view(self.team)
         except BackendUnavailable:
             self.online = False
 
@@ -179,6 +181,11 @@ def describe(view, pos):
     return text
 
 
+def own_players(view):
+    """The viewing team's players (the view also lists enemies it can see)."""
+    return [p for p in view["players"] if p["team"] == view["team"]]
+
+
 def player_line(view, i, player, active):
     pos = (player["x"], player["y"])
     marker = ">" if player["name"] == active else " "
@@ -194,7 +201,7 @@ def status_line(view):
     """Bottom line: day, relics, AP cap, vision, deliveries."""
     ap = f"AP cap {view['ap_cap']}" if view["ap_enabled"] else "AP off"
     relics = view["relics"]
-    won = "  TEAM A WON!" if relics["won"] else ""
+    won = f"  TEAM {relics['winner'].upper()} WON!" if relics["winner"] else ""
     line = (
         f"Day {view['day']}  Relics {relics['delivered']}/{relics['to_win']}{won}  "
         f"{ap}  Vision {view['vision_radius']}"
@@ -212,12 +219,12 @@ def status_line(view):
 # --- curses ------------------------------------------------------------------
 
 
-def play(backend):
-    """Run the UI until the player quits."""
+def play(backend, team=DEFAULT_TEAM):
+    """Run the UI for one team until the player quits."""
     if hasattr(curses, "set_escdelay"):
         curses.set_escdelay(25)
     try:
-        curses.wrapper(run, Session(backend))
+        curses.wrapper(run, Session(backend, team))
     except KeyboardInterrupt:
         pass
 
@@ -301,6 +308,7 @@ def setup_colors():
         C_ITEM: (curses.COLOR_YELLOW, -1),
         C_PLAYER: (curses.COLOR_BLACK, curses.COLOR_WHITE),
         C_ACTIVE: (curses.COLOR_BLACK, curses.COLOR_YELLOW),
+        C_ENEMY: (curses.COLOR_WHITE, curses.COLOR_RED),
     }
     for pid, (fg, bg) in pairs.items():
         curses.init_pair(pid, fg, bg)
@@ -329,7 +337,8 @@ def draw(scr, session, prompt=None):
     view, active = session.view, session.active
     size = view["size"]
     scr.erase()
-    need_h, need_w = size + 9, size * 2 + 4
+    own = own_players(view)
+    need_h, need_w = size + 7 + len(own), size * 2 + 4
     h, w = scr.getmaxyx()
     if h < need_h or w < need_w:
         scr.addstr(0, 0, f"Make the terminal at least {need_w}x{need_h} (now {w}x{h}).")
@@ -337,10 +346,11 @@ def draw(scr, session, prompt=None):
         return
 
     scr.addstr(0, 4, " ".join(str(x % 10) for x in range(size)), curses.A_DIM)
-    names = [p["name"] for p in view["players"]]
-    occupants = {}
-    for i, p in enumerate(view["players"]):
-        occupants.setdefault((p["x"], p["y"]), []).append(i)
+    names = [p["name"] for p in own]
+    occupants = {}  # tile -> own player indexes; enemies as None
+    for p in view["players"]:
+        index = names.index(p["name"]) if p["name"] in names else None
+        occupants.setdefault((p["x"], p["y"]), []).append(index)
     items = {(i["x"], i["y"]): ITEM_TYPES[i["name"]][0] for i in view["items"]}
 
     for y in range(size):
@@ -349,8 +359,12 @@ def draw(scr, session, prompt=None):
             col = 4 + x * 2
             here = occupants.get((x, y))
             if here:
-                label = str(here[0] + 1) if len(here) == 1 else "@"
-                pid = C_ACTIVE if names.index(active) in here else C_PLAYER
+                mine = [i for i in here if i is not None]
+                if not mine:
+                    label, pid = "x", C_ENEMY  # only players of the other team
+                else:
+                    label = str(mine[0] + 1) if len(here) == 1 else "@"
+                    pid = C_ACTIVE if names.index(active) in mine else C_PLAYER
                 attr = curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE
                 scr.addstr(y + 1, col, label, attr | curses.A_BOLD)
             else:
@@ -359,7 +373,7 @@ def draw(scr, session, prompt=None):
                     scr.addstr(y + 1, col, sym, tile_attr(sym))
 
     row = size + 2
-    for i, p in enumerate(view["players"]):
+    for i, p in enumerate(own):
         attr = curses.A_BOLD if p["name"] == active else 0
         scr.addstr(row + i, 0, player_line(view, i, p, active)[: w - 1], attr)
     row += len(names) + 1
@@ -370,7 +384,9 @@ def draw(scr, session, prompt=None):
         scr.addstr(row, 0, session.message[: w - 1])
         curses.curs_set(0)
     scr.addstr(row + 1, 0, HELP, curses.A_DIM)
-    scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items", curses.A_DIM)
+    scr.addstr(
+        row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items  x enemy", curses.A_DIM
+    )
     scr.addstr(row + 3, 0, status_line(view)[: w - 1])
     if prompt is not None:
         scr.move(row, min(len(prompt) + 1, w - 1))

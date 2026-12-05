@@ -2,7 +2,7 @@ import unittest
 from collections import deque
 
 from friendslop import game as g
-from friendslop.rules import BASE_A, DIRECTIONS
+from friendslop.rules import BASES, DIRECTIONS
 from tests.helpers import (
     BOOTS,
     BRIDGE_KIT,
@@ -18,6 +18,8 @@ from tests.helpers import (
     snapshot,
 )
 
+BASE_A, BASE_B = BASES["a"], BASES["b"]
+
 
 def reachable(game, start, goal):
     """Can a player walk from start to goal with the team's current unlocks?"""
@@ -29,7 +31,7 @@ def reachable(game, start, goal):
         if pos == goal:
             return True
         for delta in DIRECTIONS.values():
-            nxt, reason = try_step(game.grid, pos, delta, game.unlocked)
+            nxt, reason = try_step(game.grid, pos, delta, game.teams["a"].unlocked)
             if not reason and nxt not in seen:
                 seen.add(nxt)
                 todo.append(nxt)
@@ -47,16 +49,21 @@ class RefusalTestCase(unittest.TestCase):
 
 
 class NewGameTest(unittest.TestCase):
-    def test_everyone_starts_at_base_with_20_ap(self):
+    def test_two_teams_of_four_start_at_their_bases_with_20_ap(self):
         game = new_game()
-        self.assertEqual(game.players, {"alice": BASE_A, "bob": BASE_A})
-        self.assertEqual(game.ap, {"alice": 20, "bob": 20})
-        self.assertEqual(game.day, 1)
+        self.assertEqual(game.members("a"), ["alice", "bob", "carol", "dave"])
+        self.assertEqual(game.members("b"), ["erin", "frank", "grace", "heidi"])
+        self.assertEqual({game.players[p] for p in game.members("a")}, {BASE_A})
+        self.assertEqual({game.players[p] for p in game.members("b")}, {BASE_B})
+        self.assertEqual(set(game.ap.values()), {20})
+        self.assertEqual((game.day, game.winner), (1, None))
         self.assertEqual(len(game.items), 25)
-        self.assertEqual(game.carrying, {"alice": None, "bob": None})
+        self.assertEqual(set(game.carrying.values()), {None})
 
-    def test_starts_seeing_around_base(self):
-        self.assertEqual(new_game().seen, {(x, y) for x in range(3) for y in range(3)})
+    def test_each_team_starts_seeing_around_its_own_base(self):
+        game = new_game()
+        self.assertEqual(game.teams["a"].seen, {(x, y) for x in range(3) for y in range(3)})
+        self.assertEqual(game.teams["b"].seen, {(x, y) for x in range(22, 25) for y in range(22, 25)})
 
 
 class MoveTest(RefusalTestCase):
@@ -65,7 +72,7 @@ class MoveTest(RefusalTestCase):
         result = game.move("alice", "se")
         self.assertEqual(result, g.Moved("alice", (1, 1), cost=1, ap_left=19))
         self.assertEqual(game.players["alice"], (1, 1))
-        self.assertIn((3, 3), game.seen)
+        self.assertIn((3, 3), game.teams["a"].seen)
 
     def test_forest_costs_two_and_carrying_adds_weight(self):
         game = new_game(alice=(FOREST[0] - 1, FOREST[1]))
@@ -101,7 +108,7 @@ class MoveTest(RefusalTestCase):
 
     def test_unknown_player(self):
         game = new_game()
-        self.assertRefused(game, g.UnknownPlayer, lambda: game.move("carol", "e"))
+        self.assertRefused(game, g.UnknownPlayer, lambda: game.move("zed", "e"))
 
 
 class PickAndDropTest(RefusalTestCase):
@@ -196,7 +203,7 @@ class ThrowTest(RefusalTestCase):
         give(game, "alice", "relic")
         result = game.throw("alice", g.BASE)
         self.assertEqual((result.target, result.distance), (g.BASE, 4))
-        self.assertEqual(game.relics_delivered, 1)
+        self.assertEqual(game.teams["a"].relics_delivered, 1)
 
     def test_throw_onto_base_out_of_range(self):
         game = new_game(alice=(5, 5))
@@ -216,26 +223,26 @@ class DeliveryTest(unittest.TestCase):
         game = new_game()
         delivery = self.deliver(game, "rope")
         self.assertEqual(delivery.item["name"], "rope")
-        self.assertEqual(game.delivered, ["rope"])
+        self.assertEqual(game.teams["a"].delivered, ["rope"])
         self.assertIsNone(game.carrying["alice"])
 
     def test_keys_unlock_their_obstacles(self):
         game = new_game()
         for key, obstacle in [("rope", "~"), ("pickaxe", "#"), ("bridge kit", ":")]:
             self.assertEqual(self.deliver(game, key).effect, g.Unlocked(obstacle))
-        self.assertEqual(game.unlocked, {"~", "#", ":"})
+        self.assertEqual(game.teams["a"].unlocked, {"~", "#", ":"})
 
     def test_vision_lens_widens_vision_and_reveals(self):
         game = new_game(bob=(10, 10))
-        self.assertNotIn((13, 13), game.seen)
+        self.assertNotIn((13, 13), game.teams["a"].seen)
         self.assertEqual(self.deliver(game, "vision lens").effect, g.VisionUp(3))
-        self.assertEqual(game.vision_radius, 3)
-        self.assertIn((13, 13), game.seen)  # around bob, straight away
+        self.assertEqual(game.teams["a"].vision_radius, 3)
+        self.assertIn((13, 13), game.teams["a"].seen)  # around bob, straight away
 
     def test_satchel_raises_ap_cap(self):
         game = new_game()
         self.assertEqual(self.deliver(game, "satchel").effect, g.ApCapUp(45))
-        self.assertEqual(game.ap_cap, 45)
+        self.assertEqual(game.teams["a"].ap_cap, 45)
 
     def test_boots_have_no_effect_yet(self):
         game = new_game()
@@ -246,8 +253,8 @@ class DeliveryTest(unittest.TestCase):
         effects = [self.deliver(game, "relic").effect for _ in range(5)]
         self.assertEqual([e.count for e in effects], [1, 2, 3, 4, 5])
         self.assertEqual([e.won_now for e in effects], [False, False, False, True, False])
-        self.assertEqual([e.already_won for e in effects], [False, False, False, False, True])
-        self.assertTrue(game.won)
+        self.assertEqual([e.winner for e in effects], [None, None, None, "a", "a"])
+        self.assertEqual(game.winner, "a")
 
     def test_key_chain_opens_the_map_step_by_step(self):
         game = new_game()
@@ -275,20 +282,143 @@ class EndDayTest(unittest.TestCase):
         game = new_game()
         game.ap.update(alice=1, bob=38)
         result = game.end_day()
-        self.assertEqual(result, g.DayStarted(2, {"alice": 21, "bob": 40}, 40, True))
+        self.assertEqual((result.day, result.days, result.gain, result.ap_enabled), (2, 1, 20, True))
+        self.assertEqual((result.ap["alice"], result.ap["bob"], result.ap["erin"]), (21, 40, 40))
         self.assertEqual(game.day, 2)
 
-    def test_satchel_raises_the_cap(self):
+    def test_each_team_has_its_own_cap(self):
         game = new_game()
-        game.delivered.append("satchel")
-        game.ap.update(alice=40, bob=40)
-        self.assertEqual(game.end_day().ap, {"alice": 45, "bob": 45})
+        game.teams["a"].delivered.append("satchel")
+        game.ap.update(alice=40, erin=40)
+        ap = game.end_day().ap
+        self.assertEqual((ap["alice"], ap["erin"]), (45, 40))
 
     def test_ap_off_only_advances_the_day(self):
         game = new_game(ap_enabled=False)
         game.ap.update(alice=3)
         result = game.end_day()
         self.assertEqual((result.day, result.ap_enabled, game.ap["alice"]), (2, False, 3))
+
+
+class TeamTest(RefusalTestCase):
+    def test_teams_have_separate_fog_of_war(self):
+        game = new_game()
+        game.move("alice", "se")
+        self.assertIn((3, 3), game.teams["a"].seen)
+        self.assertNotIn((3, 3), game.teams["b"].seen)
+        game.move("erin", "nw")
+        self.assertIn((21, 21), game.teams["b"].seen)
+        self.assertNotIn((21, 21), game.teams["a"].seen)
+
+    def test_unlocks_belong_to_the_team_that_delivered(self):
+        game = new_game(alice=(1, 1), erin=(15, 0))
+        give(game, "alice", "rope")
+        game.move("alice", "nw")  # rope delivered to base A
+        self.assertEqual(game.teams["a"].unlocked, {"~"})
+        self.assertEqual(game.teams["b"].unlocked, set())
+        self.assertRefused(game, g.Blocked, lambda: game.move("erin", "e"))  # river at (16,0)
+        game.players["alice"] = (15, 0)
+        self.assertEqual(game.move("alice", "e").to, (16, 0))
+
+    def test_each_team_delivers_to_its_own_base_only(self):
+        game = new_game(erin=(1, 1), alice=(23, 23))
+        give(game, "erin", "relic")
+        give(game, "alice", "relic")
+        self.assertIsNone(game.move("erin", "nw").delivery)  # erin on base A: nothing happens
+        self.assertIsNone(game.move("alice", "se").delivery)  # alice on base B: nothing happens
+        self.assertEqual(game.carrying["erin"]["name"], "relic")
+        game.players["erin"] = (23, 23)
+        delivery = game.move("erin", "se").delivery
+        self.assertEqual((delivery.team, game.teams["b"].relics_delivered), ("b", 1))
+        self.assertEqual(game.teams["a"].relics_delivered, 0)
+
+    def test_enemy_relics_count_for_the_team_that_brings_them_home(self):
+        game = new_game(alice=(1, 1))
+        give(game, "alice", "relic")  # e.g. a relic from team B's half
+        self.assertEqual(game.move("alice", "nw").delivery.team, "a")
+
+    def test_throw_onto_own_base(self):
+        game = new_game(erin=(20, 20))
+        give(game, "erin", "rope")
+        result = game.throw("erin", g.BASE)
+        self.assertEqual((result.distance, result.delivery.team), (4, "b"))
+        self.assertEqual(game.teams["b"].unlocked, {"~"})
+
+    def test_cannot_throw_to_the_other_team(self):
+        game = new_game(alice=(5, 5), erin=(6, 6))
+        give(game, "alice", "rope")
+        e = self.assertRefused(game, g.NotTeammate, lambda: game.throw("alice", "erin"))
+        self.assertEqual(e.target, "erin")
+
+    def test_first_team_to_four_relics_wins(self):
+        game = new_game()
+        game.teams["b"].delivered += ["relic"] * 3
+        game.teams["a"].delivered += ["relic"] * 3
+        game.players["erin"] = (23, 23)
+        give(game, "erin", "relic")
+        effect = game.move("erin", "se").delivery.effect
+        self.assertEqual((effect.won_now, effect.winner, game.winner), (True, "b", "b"))
+        game.players["alice"] = (1, 1)
+        give(game, "alice", "relic")
+        effect = game.move("alice", "nw").delivery.effect
+        self.assertEqual((effect.count, effect.won_now, effect.winner, game.winner), (4, False, "b", "b"))
+
+
+class DailyResetTest(unittest.TestCase):
+    """AP arrives at 06:00 Budapest time (05:00 UTC in winter, 04:00 UTC in summer)."""
+
+    def at(self, iso):
+        from datetime import datetime
+
+        return datetime.fromisoformat(iso)
+
+    def game_at(self, iso):
+        from friendslop.game import Game
+        from tests.helpers import GRID, MAP_ITEMS
+
+        return Game.new(GRID, MAP_ITEMS, now=self.at(iso))
+
+    def test_nothing_happens_before_six(self):
+        game = self.game_at("2026-12-07T09:00:00+00:00")
+        self.assertIsNone(game.refresh_ap(self.at("2026-12-08T04:59:00+00:00")))
+        self.assertEqual((game.day, game.ap["alice"]), (1, 20))
+
+    def test_six_oclock_budapest_starts_a_new_day(self):
+        game = self.game_at("2026-12-07T09:00:00+00:00")
+        game.ap["alice"] = 5
+        result = game.refresh_ap(self.at("2026-12-08T05:00:00+00:00"))
+        self.assertEqual((result.day, result.days, result.gain), (2, 1, 20))
+        self.assertEqual((game.day, game.ap["alice"], game.ap["erin"]), (2, 25, 40))
+        self.assertIsNone(game.refresh_ap(self.at("2026-12-08T12:00:00+00:00")))  # same day: nothing more
+
+    def test_several_quiet_days_add_up_to_the_cap(self):
+        game = self.game_at("2026-12-07T09:00:00+00:00")
+        game.ap["alice"] = 0
+        result = game.refresh_ap(self.at("2026-12-10T09:00:00+00:00"))
+        self.assertEqual((result.day, result.days, result.gain), (4, 3, 60))
+        self.assertEqual(game.ap["alice"], 40)
+
+    def test_summer_time(self):
+        game = self.game_at("2026-07-01T03:00:00+00:00")
+        self.assertIsNone(game.refresh_ap(self.at("2026-07-01T03:59:00+00:00")))
+        self.assertIsNotNone(game.refresh_ap(self.at("2026-07-01T04:00:00+00:00")))
+
+    def test_first_refresh_only_starts_the_clock(self):
+        game = new_game()  # no start time, as in saves from before daily resets
+        self.assertIsNone(game.refresh_ap(self.at("2026-12-07T09:00:00+00:00")))
+        self.assertEqual(game.ap_updated_at, self.at("2026-12-07T09:00:00+00:00"))
+
+    def test_clock_going_backwards_changes_nothing(self):
+        game = self.game_at("2026-12-07T09:00:00+00:00")
+        self.assertIsNone(game.refresh_ap(self.at("2026-12-06T09:00:00+00:00")))
+        self.assertEqual(game.ap_updated_at, self.at("2026-12-07T09:00:00+00:00"))
+
+    def test_ap_off_still_counts_days(self):
+        game = self.game_at("2026-12-07T09:00:00+00:00")
+        game.ap_enabled = False
+        game.ap["alice"] = 3
+        result = game.refresh_ap(self.at("2026-12-08T09:00:00+00:00"))
+        self.assertEqual((result.day, game.ap["alice"]), (2, 3))
 
 
 if __name__ == "__main__":

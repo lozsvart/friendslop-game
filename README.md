@@ -1,8 +1,8 @@
 # Friendslop prototype
 
-A playable prototype of the Friendslop game (see [`friendslop-game-design.md`](friendslop-game-design.md)): two team-A players explore the sample map, pick up and throw items, deliver them to base, and race to bring home 4 relics. You can play it in the terminal, or run it as a REST API server that terminals and scripts connect to.
+A playable prototype of the Friendslop game (see [`friendslop-game-design.md`](friendslop-game-design.md)): two teams of four explore the sample map from opposite corners, pick up and throw items, deliver them to their base, and race to be the first to bring home 4 relics. You can play it in the terminal, or run it as a REST API server that terminals and scripts connect to.
 
-Not in this prototype yet: stealing, outposts, team B, and the 14-day deadline.
+Not in this prototype yet: stealing, guard and outposts, and the 14-day deadline. Progress towards production is tracked in [`tasks/production-readiness.md`](tasks/production-readiness.md).
 
 ## Setup
 
@@ -20,14 +20,17 @@ uv sync --all-extras             # creates .venv with Python 3.12, the server ex
 The terminal game and client need only the standard library; Flask is only for the server (the `server` extra).
 
 ```
-uv run friendslop                # continue the saved game (or start one)
-uv run friendslop --new          # start over at base A
+uv run friendslop                # continue the saved game (or start one), playing team A
+uv run friendslop --team b       # play team B
+uv run friendslop --new          # start a new game
 uv run friendslop --no-ap        # play without action points (nothing costs AP)
 uv run friendslop --state PATH   # use another save file
 uv run friendslop --server http://127.0.0.1:8000   # play a game that friendslop-server runs
 ```
 
 `python -m friendslop` works too.
+
+A terminal plays one team: Tab cycles through that team's four players, numbered 1–4 on the map. Players of the other team show as `x` when they stand on a tile your team can see.
 
 Without `--server`, the terminal runs the game itself (local mode). With `--server`, the server owns the game and the terminal is one of its clients. Changes made through the REST API or other terminals show up within a fraction of a second.
 
@@ -46,7 +49,7 @@ b j n
 | `h` `j` `k` `l` | move left / down / up / right |
 | `y` `u` `b` `n` | move up-left / up-right / down-left / down-right |
 | `5l` | a count repeats a move; it stops at the first step that isn't allowed |
-| Tab | switch character (Shift+Tab: back) |
+| Tab | switch to the next player of your team (Shift+Tab: back) |
 | `:` | enter a command (Enter runs it, Esc cancels) |
 | Esc | clear a half-typed count |
 | `:q` | quit (also `:q!`, `:wq`, `:x`); the game is saved after every action |
@@ -57,18 +60,21 @@ b j n
 |---|---|
 | `:pick` | pick up the item on the character's tile (one item at a time) |
 | `:drop` | drop the carried item on the character's tile |
-| `:throw [who]` | throw the carried item to a teammate (name or number) within 7 − weight king-moves; with two players, `who` can be left out |
-| `:throw base` | throw the carried item onto base A, delivering it |
-| `:turn` | end the day: every player gets +20 AP (up to the AP cap) |
+| `:throw <who>` | throw the carried item to a teammate (name, or number 1–4 in the team) within 7 − weight king-moves |
+| `:throw base` | throw the carried item onto your team's base, delivering it |
+| `:turn` | start the next day now (admin/debug; days normally start at 06:00 Budapest time) |
 
 ## Rules in this prototype
 
+**Teams.** Team A (alice, bob, carol, dave) starts at base A in the top-left corner (0,0); team B (erin, frank, grace, heidi) at base B in the bottom-right corner (24,24). Each team has its own fog of war, unlocked obstacles and delivered items. You can only throw to your own teammates.
+
 **Action points.** Each player starts with 20 AP.
+- Every day starts at **06:00 Budapest time**: every player gets +20 AP. Unspent AP banks up to the team's cap: 40, plus 5 for each satchel the team delivered.
+- Nothing runs in the background: the new day is applied the next time anyone looks at or changes the game, including days that passed while the game was closed. Terminals show it as `[clock] Day 3 begins. …`.
 - Moving costs the terrain cost of the tile you step onto (plains 1, forest/hills 2), plus the weight of the item you carry.
 - Picking up costs 1 and throwing costs 2. Dropping, catching and delivering are free.
-- Unspent AP banks up to the cap: 40, plus 5 for each satchel delivered.
 
-**Delivery.** Bring an item to base A in one of three ways: walk onto the base carrying it, catch it while standing there, or throw it onto the base. The item is used up and gives the team its effect:
+**Delivery.** Bring an item to your team's base in one of three ways: walk onto the base carrying it, catch it while standing there, or throw it onto the base. Items from the other team's half count too. The item is used up and gives your team its effect:
 
 | Item | Effect |
 |---|---|
@@ -76,7 +82,7 @@ b j n
 | vision lens | +1 vision radius (stacks) |
 | satchel | +5 AP cap |
 | boots, toolkit | no effect yet (the design doc doesn't define one) |
-| relic | counts towards the win: deliver 4 relics and team A wins |
+| relic | counts towards the win: the first team to deliver 4 relics wins |
 
 ## REST API
 
@@ -92,14 +98,14 @@ All endpoints use JSON. Refused actions answer 409 with `{"ok": false, "error": 
 
 | Endpoint | Body | Purpose |
 |---|---|---|
-| `GET /teams/<team>/map` | | team A's view; `?` marks unseen tiles |
-| `GET /events?since=N` | | changes after version N, for clients to follow along |
+| `GET /teams/<team>/map` | | the team's view (`a` or `b`): `?` marks unseen tiles; enemies are listed only on seen tiles |
+| `GET /events?since=N&team=T` | | changes after version N, for clients to follow along; with `team`, only that team's events and new days |
 | `POST /players/<name>/move` | `{"steps": ["ne", "e"]}` | move; stops at the first refused step |
 | `POST /players/<name>/pick` | | pick up |
 | `POST /players/<name>/drop` | | drop |
 | `POST /players/<name>/throw` | `{"target": "bob" \| "2" \| "base"}` | throw |
 | `POST /players/<name>/command` | `{"line": "throw base"}` | same syntax as the `:` line |
-| `POST /turn` | | end the day |
+| `POST /turn` | | start the next day now (admin/debug) |
 
 Directions are `n ne e se s sw w nw`. An optional `X-Client` header names the caller in events (default `api`).
 

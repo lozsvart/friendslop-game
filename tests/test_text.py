@@ -61,9 +61,45 @@ class TextTest(unittest.TestCase):
 
     def test_win_message(self):
         game = new_game(alice=(1, 1))
-        game.delivered += ["relic"] * 3
+        game.teams["a"].delivered += ["relic"] * 3
         give(game, "alice", "relic")
         self.assertIn("That's 4 relics: TEAM A WINS on day 1!", message_of(lambda: game.move("alice", "nw")))
+
+    def test_team_b_messages(self):
+        game = new_game(erin=(23, 23), frank=(19, 19))
+        game.teams["b"].delivered += ["relic"] * 3
+        give(game, "erin", "relic")
+        self.assertIn(
+            "The relic is delivered to base B! That's 4 relics: TEAM B WINS on day 1!",
+            message_of(lambda: game.move("erin", "se")),
+        )
+        give(game, "frank", "relic")
+        self.assertEqual(
+            message_of(lambda: game.throw("frank", g.BASE)),
+            "Base B is 5 tiles away; a relic (weight 3) only flies 4.",
+        )
+        game.players["frank"] = (20, 20)
+        self.assertEqual(
+            message_of(lambda: game.throw("frank", g.BASE)),
+            "frank threw the relic 4 tiles onto base B (-2 AP, 18 left). The relic is delivered to "
+            "base B! Relics delivered: 5 (team B has already won).",
+        )
+
+    def test_other_team_already_won(self):
+        game = new_game(alice=(1, 1))
+        game.winner = "b"
+        give(game, "alice", "relic")
+        self.assertIn(
+            "Relics delivered: 1 (team B has already won).", message_of(lambda: game.move("alice", "nw"))
+        )
+
+    def test_not_teammate(self):
+        game = new_game(erin=(1, 1))
+        give(game, "alice", "rope")
+        self.assertEqual(
+            message_of(lambda: game.throw("alice", "erin")),
+            "alice can only throw to teammates, and erin is on the other team.",
+        )
 
     def test_out_of_range(self):
         game = new_game(alice=(10, 1), bob=(15, 1))
@@ -74,7 +110,14 @@ class TextTest(unittest.TestCase):
         )
 
     def test_day_messages(self):
-        self.assertEqual(text.message(new_game().end_day()), "Day 2 begins. AP: alice 40, bob 40 (cap 40).")
+        self.assertEqual(
+            text.message(new_game().end_day()), "Day 2 begins. Everyone gets +20 AP, up to their team's cap."
+        )
+        started = g.DayStarted(day=5, days=3, gain=60, ap={}, ap_enabled=True)
+        self.assertEqual(
+            text.message(started),
+            "Day 5 begins (3 days have passed). Everyone gets +60 AP, up to their team's cap.",
+        )
         self.assertEqual(
             text.message(new_game(ap_enabled=False).end_day()), "Day 2 begins. (AP is switched off.)"
         )

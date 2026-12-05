@@ -21,7 +21,8 @@ STATE_FILE = Path("friendslop-state.json")  # in the current directory
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="friendslop", description="Friendslop terminal game.")
     parser.add_argument("--server", metavar="URL", help="connect to a running friendslop-server")
-    parser.add_argument("--new", action="store_true", help="local mode: start a new game at base A")
+    parser.add_argument("--team", choices=["a", "b"], default="a", help="the team to play (default: a)")
+    parser.add_argument("--new", action="store_true", help="local mode: start a new game")
     parser.add_argument(
         "--no-ap", action="store_true", help="local mode: turn off action points, every action is free"
     )
@@ -33,10 +34,10 @@ def main(argv=None):
             parser.error("--new, --no-ap and --state are server options when using --server")
         backend = HttpBackend(args.server)
         try:
-            backend.view(tui.TEAM)
+            backend.view(args.team)
         except BackendUnavailable as e:
             sys.exit(str(e))
-        tui.play(backend)
+        tui.play(backend, args.team)
         return
 
     try:
@@ -45,7 +46,7 @@ def main(argv=None):
     except (MapError, GameLocked) as e:
         sys.exit(str(e))
     try:
-        tui.play(service)
+        tui.play(service, args.team)
     finally:
         service.close()
     print("Game saved. Run again to continue, or with --new to start over.")

@@ -21,8 +21,9 @@ class HttpBackend:
     def view(self, team):
         return self._call("GET", f"/teams/{team}/map")
 
-    def events(self, since=0):
-        return self._call("GET", f"/events?since={since}")
+    def events(self, since=0, team=None):
+        query = f"since={since}" + (f"&team={team}" if team else "")
+        return self._call("GET", f"/events?{query}")
 
     def move(self, player, steps):
         return self._call("POST", f"/players/{player}/move", {"steps": steps})

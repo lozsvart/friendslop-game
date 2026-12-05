@@ -25,7 +25,7 @@ PLAINS = (7, 5)
 
 
 def new_game(ap_enabled=True, **positions):
-    """A fresh game on the sample map; keyword args place players, e.g. alice=(3, 2)."""
+    """A fresh game on the sample map (teams of four); keyword args place players, e.g. alice=(3, 2)."""
     game = Game.new(GRID, MAP_ITEMS, ap_enabled=ap_enabled)
     for name, pos in positions.items():
         game.players[name] = pos
@@ -53,13 +53,13 @@ class FakeClock:
 
 def snapshot(game):
     """A copy of everything an action could change, to check refusals change nothing."""
+    teams = {t: (set(s.seen), set(s.unlocked), list(s.delivered)) for t, s in game.teams.items()}
     return (
         dict(game.players),
-        set(game.seen),
+        teams,
         dict(game.items),
         dict(game.carrying),
-        list(game.delivered),
-        set(game.unlocked),
         dict(game.ap),
         game.day,
+        game.winner,
     )

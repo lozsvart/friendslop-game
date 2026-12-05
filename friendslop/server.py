@@ -16,7 +16,7 @@ from flask import Flask, jsonify, request
 from .game import UnknownPlayer
 from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
 from .service import BadRequest, GameLocked, GameService
-from .views import TeamNotInGame, UnknownTeam
+from .views import UnknownTeam
 
 STATE_FILE = Path("friendslop-state.json")  # in the current directory
 
@@ -51,7 +51,6 @@ def create_app(service):
         return error(f"no player called '{e.name}'", 404)
 
     @app.errorhandler(UnknownTeam)
-    @app.errorhandler(TeamNotInGame)
     def unknown_team(e):
         return error(str(e), 404)
 
@@ -73,7 +72,7 @@ def create_app(service):
             since = int(request.args.get("since", 0))
         except ValueError:
             raise BadRequest("since must be a number") from None
-        return jsonify(service.events(since))
+        return jsonify(service.events(since, request.args.get("team")))
 
     @app.post("/players/<name>/move")
     def post_move(name):
@@ -115,7 +114,7 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--state", default=str(STATE_FILE), help="save file")
-    parser.add_argument("--new", action="store_true", help="start a new game at base A")
+    parser.add_argument("--new", action="store_true", help="start a new game")
     parser.add_argument("--no-ap", action="store_true", help="every action is free")
     args = parser.parse_args(argv)
     try:

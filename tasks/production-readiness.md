@@ -18,7 +18,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | Phase | Status |
 |---|---|
 | 0. Foundations | **Done** (2026-12-05) |
-| 1. Complete the core game | not started |
+| 1. Complete the core game | **In progress**: points 1 (teams) and 2 (daily AP) done (2026-12-05) |
 | 2. Persistence (SQLite) | not started |
 | 3. Identity and access | not started |
 | 4. API for real use | not started |
@@ -31,9 +31,9 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 ### A. Gameplay (design doc vs. prototype)
 | Design doc | Prototype today |
 |---|---|
-| 2 teams × 4 players, bases at (0,0) and (24,24) | team A only, 2 players (`rules.PLAYERS`, `BASE_A`) |
-| Per-team fog of war, unlocks, deliveries, AP | single team state in `game.Game` |
-| 20 AP/day, reset at 06:00 Europe/Budapest, computed lazily | manual `:turn` (`Game.end_day`) |
+| 2 teams × 4 players, bases at (0,0) and (24,24) | ~~team A only, 2 players~~ **Done** (Phase 1.1): `rules.ROSTER`, `rules.BASES` |
+| Per-team fog of war, unlocks, deliveries, AP | ~~single team state~~ **Done** (Phase 1.1): `game.TeamState` |
+| 20 AP/day, reset at 06:00 Europe/Budapest, computed lazily | ~~manual `:turn`~~ **Done** (Phase 1.2): `Game.refresh_ap`; `:turn` is admin/debug |
 | Stealing: tile control, base sanctuary (2 tiles), 24 h per-item cooldown, 3 AP | — |
 | Guard (2 AP, presence bonus), outposts (10 AP, +1 to contest) | — |
 | Deadline ~14 days, tie-break on total items | — (only the 4-relic win) |
@@ -46,7 +46,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 ### B. Platform and operations
 - **Identity and auth:**
   - No `POST /auth` or player tokens; anyone can move anyone.
-  - Players control both characters; in the design each person controls one player.
+  - A terminal controls a whole team of four; in the design each person controls one player.
   - Team views aren't access-controlled.
 - **Persistence:**
   - The JSON save is rewritten on every change, with no history or backups.
@@ -97,13 +97,17 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - Tests use `FakeClock` from `tests/helpers.py`.
 
 ### Phase 1: Complete the core game (pure logic in `rules.py` / `game.py`, unit-tested first)
-1. **Teams.**
-   - Players carry a team.
-   - Per-team `seen`, `unlocked`, `delivered` and base, with base B at (24,24).
-   - Throw and delivery rules work per team: own base only, teammates only.
-   - Views show enemy players only on tiles the team can see.
-   - The configured roster is 4 + 4 players.
-2. **Daily AP:** a lazy reset at 06:00 Europe/Budapest from the stored `ap_updated_at`, which replaces `:turn`. `:turn` stays as an admin or debug action.
+1. [x] **Teams** (done 2026-12-05).
+   - [x] Players carry a team (`Game.team_of`).
+   - [x] Per-team `seen`, `unlocked`, `delivered` and base, with base B at (24,24) (`game.TeamState`). AP caps are per team too.
+   - [x] Throw and delivery rules work per team: own base only, teammates only (`NotTeammate`). Relics from the other half count for the team that brings them home. `Game.winner` records the first team to 4 relics.
+   - [x] Views show enemy players only on tiles the team can see, without their AP. `GET /events?team=` hides the other team's moves too.
+   - [x] The configured roster is 4 + 4 players (`rules.ROSTER`; placeholder names). The terminal plays one team (`--team a|b`) and draws visible enemies as `x`.
+   - Older one-team saves load as team A, keeping a win; the new players start at their bases.
+2. [x] **Daily AP** (done 2026-12-05): a lazy reset at 06:00 Europe/Budapest from the stored `ap_updated_at`, which replaces `:turn`. `:turn` stays as an admin or debug action.
+   - `rules.day_starts_between` counts the resets, with daylight saving handled. `Game.refresh_ap(now)` adds +20 AP per day, up to each team's cap.
+   - `GameService` applies it at the start of every read and action, using the injected clock. Days that passed while the game was closed are applied when it reopens. A new day is logged as a `clock` event.
+   - Difference from the design doc: `ap_updated_at` is stored once per game, not per player. Everyone is refreshed together, so a per-player timestamp would add nothing yet.
 3. **Presence and stealing:**
    - Tile control.
    - `steal` (3 AP) from a tile or a carrier.

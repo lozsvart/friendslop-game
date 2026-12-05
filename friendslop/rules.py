@@ -1,9 +1,17 @@
 """Game constants and small pure helpers. No state, no I/O, no text for players."""
 
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
 SIZE = 25
 VISION_RADIUS = 2  # king-moves; the design doc doesn't fix a number yet
-PLAYERS = ["alice", "bob"]
-BASE_A = (0, 0)
+
+# Two teams of four (design doc). Each team's base is the 'A' / 'B' tile of the map.
+BASES = {"a": (0, 0), "b": (SIZE - 1, SIZE - 1)}
+ROSTER = {
+    "a": ["alice", "bob", "carol", "dave"],
+    "b": ["erin", "frank", "grace", "heidi"],
+}
 
 OBSTACLES = {"~": "river", "#": "rock wall", ":": "chasm"}
 TERRAIN_NAMES = {".": "plains", "f": "forest", "h": "hills", "A": "base A", "B": "base B"}
@@ -15,6 +23,9 @@ RELICS_TO_WIN = 4  # first team to deliver 4 of the 7 relics wins
 
 # Action points (design doc: "AP cost table (initial)")
 AP_PER_DAY, AP_CAP, SATCHEL_AP_BONUS = 20, 40, 5
+# Each day starts at 06:00 Budapest time: every player then gets AP_PER_DAY more.
+GAME_TZ = ZoneInfo("Europe/Budapest")
+DAY_STARTS_AT = time(6, 0)
 TERRAIN_COST = {"f": 2, "h": 2}  # everything else (plains, bases, crossed obstacles) costs 1
 PICK_COST, DROP_COST, THROW_COST = 1, 0, 2
 
@@ -102,3 +113,22 @@ def reveal(seen, pos, radius=VISION_RADIUS):
 def move_cost(grid, pos, held=None):
     """AP to step onto pos: terrain cost plus the weight of the carried item."""
     return TERRAIN_COST.get(grid[pos[1]][pos[0]], 1) + (held["weight"] if held else 0)
+
+
+def day_starts_between(start: datetime, end: datetime) -> int:
+    """How many daily resets (06:00 Budapest time) fall in (start, end].
+
+    Both times must be timezone-aware. Daylight saving is handled: the reset is
+    always at 06:00 local time.
+    """
+    if end <= start:
+        return 0
+    first, last = start.astimezone(GAME_TZ), end.astimezone(GAME_TZ)
+    count = 0
+    day = first.date()
+    while day <= last.date():
+        reset = datetime.combine(day, DAY_STARTS_AT, tzinfo=GAME_TZ)
+        if first < reset <= last:
+            count += 1
+        day += timedelta(days=1)
+    return count

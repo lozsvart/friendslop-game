@@ -20,7 +20,7 @@ def view_of(game):
 class TextFromViewTest(unittest.TestCase):
     def test_describe(self):
         game = new_game()
-        game.seen |= {ROPE, FOREST}
+        game.teams["a"].seen |= {ROPE, FOREST}
         view = view_of(game)
         self.assertEqual(tui.describe(view, (0, 0)), "base A")
         self.assertEqual(tui.describe(view, ROPE), "plains, rope here")
@@ -29,7 +29,7 @@ class TextFromViewTest(unittest.TestCase):
 
     def test_player_line(self):
         game = new_game(alice=ROPE)
-        game.seen.add(ROPE)  # a player's own tile is always seen in a real game
+        game.teams["a"].seen.add(ROPE)  # a player's own tile is always seen in a real game
         give(game, "alice", "relic")
         view = view_of(game)
         self.assertEqual(
@@ -43,13 +43,19 @@ class TextFromViewTest(unittest.TestCase):
     def test_status_line(self):
         game = new_game()
         self.assertEqual(tui.status_line(view_of(game)), "Day 1  Relics 0/4  AP cap 40  Vision 2")
-        game.delivered += ["rope", "satchel", "satchel", "relic", "relic", "relic", "relic"]
-        game.unlocked |= {"~", ":"}
+        game.teams["a"].delivered += ["rope", "satchel", "satchel", "relic", "relic", "relic", "relic"]
+        game.teams["a"].unlocked |= {"~", ":"}
+        game.winner = "a"
         self.assertEqual(
             tui.status_line(view_of(game)),
             "Day 1  Relics 4/4  TEAM A WON!  AP cap 50  Vision 2  "
             "Delivered: rope, 2x satchel, 4x relic.  Can cross: chasms, rivers.",
         )
+
+    def test_status_line_shows_the_other_teams_win(self):
+        game = new_game()
+        game.winner = "b"
+        self.assertIn("Relics 0/4  TEAM B WON!", tui.status_line(view_of(game)))
 
     def test_action_message(self):
         self.assertEqual(tui.action_message({"messages": ["a.", "b."], "stopped": "c."}), "a. b. c.")
@@ -106,7 +112,7 @@ class SessionTest(SessionTestCase):
     def test_unreachable_backend_then_reconnect(self):
         real_events = self.service.events
 
-        def down(since=0):
+        def down(since=0, team=None):
             raise BackendUnavailable("down")
 
         self.service.events = down
@@ -269,6 +275,51 @@ class PromptRedrawTest(SessionTestCase):
         screen = scr.text()
         self.assertIn("Day 2  Relics 0/4", screen)  # redrawn after the outside change
         self.assertIn(":tu", screen)  # and the typed text was kept
+
+
+class TeamSessionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.service = GameService(Path(self.tmp.name) / "state.json", GRID, MAP_ITEMS)
+
+    def tearDown(self):
+        self.service.close()
+        self.tmp.cleanup()
+
+    def test_team_b_session_plays_team_b(self):
+        session = tui.Session(self.service, "b")
+        self.assertEqual((session.names, session.active), (["erin", "frank", "grace", "heidi"], "erin"))
+        session.press("y")
+        self.assertEqual(self.service.game.players["erin"], (23, 23))
+        session.switch(1)
+        self.assertEqual(session.active, "frank")
+
+    def test_other_teams_events_are_not_shown(self):
+        session = tui.Session(self.service, "a")
+        before = session.message
+        self.service.move("erin", ["nw"], client="api")
+        session.poll()  # redraws (an enemy may have walked into view) but says nothing about it
+        self.assertEqual(session.message, before)
+        self.service.move("bob", ["se"], client="api")
+        self.assertTrue(session.poll())
+        self.assertIn("[api] bob moved", session.message)
+
+    def test_enemies_are_drawn_as_x_and_not_listed(self):
+        from unittest import mock
+
+        self.service.game.players["erin"] = (2, 2)
+        session = tui.Session(self.service, "a")
+        scr = FakeScreen([])
+        with (
+            mock.patch.object(tui.curses, "has_colors", return_value=False),
+            mock.patch.object(tui.curses, "curs_set"),
+        ):
+            tui.draw(scr, session)
+        screen = scr.text().splitlines()
+        self.assertEqual(screen[3][4 + 2 * 2], "x")  # row y=2 is screen line 3, column 4 + 2x
+        self.assertNotIn("erin", scr.text())
+        self.assertIn("4 dave", scr.text())
+        self.assertIn("x enemy", scr.text())
 
 
 if __name__ == "__main__":

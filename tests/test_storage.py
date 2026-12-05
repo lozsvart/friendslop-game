@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 
 from friendslop import storage
@@ -22,15 +23,21 @@ class StorageTest(unittest.TestCase):
         game = new_game(alice=(5, 5))
         give(game, "bob", "relic")
         del game.items[ROPE]
-        game.delivered += ["rope", "satchel"]
-        game.unlocked.add("~")
-        game.ap.update(alice=7)
+        game.teams["a"].delivered += ["rope", "satchel"]
+        game.teams["a"].unlocked.add("~")
+        game.teams["b"].delivered.append("relic")
+        game.teams["b"].seen.add((10, 10))
+        game.ap.update(alice=7, erin=3)
         game.day = 4
-        game.seen.add((20, 20))
+        game.winner = "b"
+        game.ap_updated_at = datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
         storage.save(game, self.path)
         loaded = self.load()
         self.assertEqual(storage.to_dict(loaded), storage.to_dict(game))
         self.assertEqual(loaded.carrying["bob"]["weight"], 3)
+        self.assertEqual(
+            (loaded.team_of["erin"], loaded.winner, loaded.ap_updated_at), ("b", "b", game.ap_updated_at)
+        )
         self.assertTrue(loaded.ap_enabled)
 
     def test_save_leaves_no_temporary_file(self):
@@ -49,9 +56,34 @@ class StorageTest(unittest.TestCase):
         )
         game = self.load()
         self.assertEqual(len(game.items), 25)
-        self.assertEqual(game.ap, {"alice": 20, "bob": 20})
-        self.assertEqual((game.day, game.delivered, game.unlocked), (1, [], set()))
+        self.assertEqual(set(game.ap.values()), {20})
+        self.assertEqual((game.day, game.teams["a"].delivered, game.teams["a"].unlocked), (1, [], set()))
         self.assertEqual(game.players["alice"], (1, 1))
+        self.assertIsNone(game.ap_updated_at)
+
+    def test_one_team_save_becomes_team_a_and_the_roster_is_filled_in(self):
+        # The format from before teams: one list each for seen/unlocked/delivered.
+        self.path.write_text(
+            json.dumps(
+                {
+                    "players": {"alice": [4, 4], "bob": [8, 8]},
+                    "seen": [[0, 0], [4, 4]],
+                    "delivered": ["rope", "relic", "relic", "relic", "relic"],
+                    "unlocked": ["~"],
+                    "ap": {"alice": 13, "bob": 8},
+                    "day": 8,
+                }
+            )
+        )
+        game = self.load()
+        self.assertEqual((game.players["alice"], game.ap["alice"], game.day), ((4, 4), 13, 8))
+        a, b = game.teams["a"], game.teams["b"]
+        self.assertEqual((a.seen, a.unlocked, a.relics_delivered), ({(0, 0), (4, 4)}, {"~"}, 4))
+        self.assertEqual(game.winner, "a")  # 4 relics in the old format meant a win
+        self.assertEqual((game.players["carol"], game.players["erin"]), ((0, 0), (24, 24)))
+        self.assertEqual(game.team_of["erin"], "b")
+        self.assertIn((22, 22), b.seen)  # team B sees around its base, as in a new game
+        self.assertEqual((b.delivered, b.unlocked), ([], set()))
 
     def test_symbol_items_and_name_carrying_load(self):
         self.path.write_text(
@@ -76,7 +108,12 @@ class StorageTest(unittest.TestCase):
             self.skipTest("no friendslop-state.json")
         raw = json.loads(real.read_text())
         game = storage.from_dict(raw, GRID, MAP_ITEMS)
-        self.assertEqual(json.loads(json.dumps(storage.to_dict(game))), raw)
+        for name, xy in raw["players"].items():  # nobody moves when an older save is upgraded
+            self.assertEqual(game.players[name], tuple(xy))
+        self.assertEqual(game.day, raw["day"])
+        upgraded = json.loads(json.dumps(storage.to_dict(game)))
+        again = storage.to_dict(storage.from_dict(upgraded, GRID, MAP_ITEMS))
+        self.assertEqual(json.loads(json.dumps(again)), upgraded)  # the new format round-trips
 
 
 if __name__ == "__main__":

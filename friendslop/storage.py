@@ -1,28 +1,64 @@
-"""Saving and loading a game as JSON. Older save formats still load."""
+"""Saving and loading a game as JSON. Older save formats still load.
+
+Older saves come from the one-team prototype: their seen/unlocked/delivered
+lists belong to team A, and roster players they don't mention start at their
+team's base.
+"""
 
 import json
 import os
+from datetime import datetime
 
-from .game import Game
-from .rules import AP_PER_DAY, make_item
+from .game import Game, TeamState
+from .rules import AP_PER_DAY, BASES, RELICS_TO_WIN, ROSTER, make_item, reveal
 
 
 def to_dict(game):
     return {
         "players": {p: list(xy) for p, xy in game.players.items()},
-        "seen": sorted(list(xy) for xy in game.seen),
+        "teams": dict(game.team_of),
+        "seen": {t: sorted(list(xy) for xy in s.seen) for t, s in game.teams.items()},
         "items": [{"x": x, "y": y, **item} for (x, y), item in sorted(game.items.items())],
         "carrying": game.carrying,
-        "delivered": game.delivered,
-        "unlocked": sorted(game.unlocked),
+        "delivered": {t: list(s.delivered) for t, s in game.teams.items()},
+        "unlocked": {t: sorted(s.unlocked) for t, s in game.teams.items()},
         "ap": game.ap,
         "day": game.day,
+        "winner": game.winner,
+        "ap_updated_at": game.ap_updated_at.isoformat() if game.ap_updated_at else None,
     }
 
 
-def from_dict(raw, grid, map_items, ap_enabled=True):
-    """Build a Game from saved data. map_items fills gaps left by older saves."""
+def from_dict(raw, grid, map_items, ap_enabled=True, roster=ROSTER):
+    """Build a Game from saved data. map_items and roster fill gaps left by older saves."""
+    roster_team = {p: team for team, names in roster.items() for p in names}
     players = {p: tuple(xy) for p, xy in raw["players"].items()}
+    team_of = {p: raw.get("teams", {}).get(p) or roster_team.get(p, "a") for p in players}
+    for p, team in roster_team.items():  # roster players the save doesn't know yet
+        if p not in players:
+            players[p] = BASES[team]
+            team_of[p] = team
+
+    def per_team(key):
+        """Saved per-team data; older saves had one list, which was team A's."""
+        value = raw.get(key)
+        if value is None:
+            return {}
+        return value if isinstance(value, dict) else {"a": value}
+
+    seen, unlocked, delivered = per_team("seen"), per_team("unlocked"), per_team("delivered")
+    teams = {}
+    for team in sorted(set(team_of.values())):
+        team_seen = {tuple(xy) for xy in seen.get(team, [])}
+        if not team_seen:  # a team new to this save sees around its base, as in a new game
+            reveal(team_seen, BASES[team])
+        teams[team] = TeamState(
+            base=BASES[team],
+            seen=team_seen,
+            unlocked=set(unlocked.get(team, [])),
+            delivered=list(delivered.get(team, [])),
+        )
+
     entries = raw.get("items")
     if entries is None:  # save from before items existed: all items in place
         entries = [{"x": x, "y": y, "name": n} for (x, y), n in map_items.items()]
@@ -34,23 +70,30 @@ def from_dict(raw, grid, map_items, ap_enabled=True):
                 continue
             entry = {"x": entry[0], "y": entry[1], "name": name}
         items[(entry["x"], entry["y"])] = make_item(entry["name"])
+
     carrying = {}
     for p in players:
         held = raw.get("carrying", {}).get(p)
         if isinstance(held, dict):
             held = held["name"]
         carrying[p] = make_item(held) if held else None  # older saves stored only the name
+
+    winner = raw.get("winner")
+    if "winner" not in raw:  # older saves: the only team won once it had 4 relics
+        winner = next((t for t, s in teams.items() if s.relics_delivered >= RELICS_TO_WIN), None)
     saved_ap = raw.get("ap", {})  # saves from before AP existed start everyone at 20
+    updated = raw.get("ap_updated_at")
     return Game(
         grid=grid,
         players=players,
-        seen={tuple(xy) for xy in raw["seen"]},
+        team_of=team_of,
+        teams=teams,
         items=items,
         carrying=carrying,
-        delivered=list(raw.get("delivered", [])),
-        unlocked=set(raw.get("unlocked", [])),
         ap={p: saved_ap.get(p, AP_PER_DAY) for p in players},
         day=raw.get("day", 1),
+        winner=winner,
+        ap_updated_at=datetime.fromisoformat(updated) if updated else None,
         ap_enabled=ap_enabled,
     )
 

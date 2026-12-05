@@ -54,9 +54,11 @@ def _dropped(r):
 
 def _thrown(r):
     note = ap_note(r.cost, r.ap_left)
-    if r.target == g.BASE:
-        return f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} onto base A{note}. " + delivery(
-            r.delivery
+    if r.target == g.BASE and r.delivery:
+        base = r.delivery.team.upper()
+        return (
+            f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} onto base {base}{note}. "
+            + delivery(r.delivery)
         )
     text = f"{r.player} threw the {r.item['name']} {_tiles(r.distance)} to {r.target}, who caught it{note}."
     if r.delivery:
@@ -65,10 +67,10 @@ def _thrown(r):
 
 
 def _day_started(r):
+    begins = f"Day {r.day} begins" + (f" ({r.days} days have passed)" if r.days > 1 else "") + "."
     if not r.ap_enabled:
-        return f"Day {r.day} begins. (AP is switched off.)"
-    summary = ", ".join(f"{p} {ap}" for p, ap in r.ap.items())
-    return f"Day {r.day} begins. AP: {summary} (cap {r.ap_cap})."
+        return f"{begins} (AP is switched off.)"
+    return f"{begins} Everyone gets +{r.gain} AP, up to their team's cap."
 
 
 _RESULTS = {
@@ -83,7 +85,7 @@ _RESULTS = {
 def delivery(d):
     name = d.item["name"]
     verb = "are" if name.endswith("s") else "is"
-    text = f"The {name} {verb} delivered to base A! "
+    text = f"The {name} {verb} delivered to base {d.team.upper()}! "
     e = d.effect
     if isinstance(e, g.Unlocked):
         return text + f"The team can now cross {OBSTACLES[e.obstacle]}s."
@@ -93,9 +95,9 @@ def delivery(d):
         return text + f"AP cap is now {e.cap}."
     if isinstance(e, g.RelicCounted):
         if e.won_now:
-            return text + f"That's {e.count} relics: TEAM A WINS on day {e.day}!"
-        if e.already_won:
-            return text + f"That's {e.count} relics (team A has already won)."
+            return text + f"That's {e.count} relics: TEAM {d.team.upper()} WINS on day {e.day}!"
+        if e.winner:
+            return text + f"Relics delivered: {e.count} (team {e.winner.upper()} has already won)."
         return text + f"Relics delivered: {e.count}/{RELICS_TO_WIN}."
     return text + "It has no effect yet."
 
@@ -127,7 +129,7 @@ def refusal(e):
     if isinstance(e, g.TileOccupied):
         return f"There is already a {e.item['name']} here. Only one item per tile."
     if isinstance(e, g.OutOfRange):
-        who = "Base A" if e.target == g.BASE else e.target
+        who = f"Base {e.team.upper()}" if e.target == g.BASE else e.target
         return (
             f"{who} is {e.distance} tiles away; a {e.item['name']} "
             f"(weight {e.item['weight']}) only flies {e.reach}."
@@ -136,6 +138,8 @@ def refusal(e):
         return f"The throw fails: {e.target} is already carrying a {e.item['name']}."
     if isinstance(e, g.SelfThrow):
         return f"{e.player} can't throw to themselves."
+    if isinstance(e, g.NotTeammate):
+        return f"{e.player} can only throw to teammates, and {e.target} is on the other team."
     if isinstance(e, g.UnknownPlayer):
         return f"No player called '{e.name}'."
     return str(e)

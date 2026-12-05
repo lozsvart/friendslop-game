@@ -86,7 +86,7 @@ class MoveTest(ServiceTestCase):
 
     def test_unknown_player(self):
         with self.assertRaises(UnknownPlayer):
-            self.service.move("carol", ["se"])
+            self.service.move("zed", ["se"])
 
 
 class CommandTest(ServiceTestCase):
@@ -97,7 +97,7 @@ class CommandTest(ServiceTestCase):
         self.assertTrue(thrown["ok"])
         self.assertIn("The rope is delivered to base A!", thrown["message"])
         self.assertTrue(self.service.end_day()["message"].startswith("Day 2 begins."))
-        self.assertEqual(self.saved()["delivered"], ["rope"])
+        self.assertEqual(self.saved()["delivered"], {"a": ["rope"], "b": []})
         self.assertEqual(self.saved()["day"], 2)
 
     def test_refusal_is_an_error_without_event(self):
@@ -132,6 +132,7 @@ class EventTest(ServiceTestCase):
                     "time": "2026-12-07T09:00:00+00:00",
                     "client": "api",
                     "player": "alice",
+                    "team": "a",
                     "message": "alice moved to (1, 1) (-1 AP, 19 left).",
                 },
                 {
@@ -139,7 +140,8 @@ class EventTest(ServiceTestCase):
                     "time": "2026-12-07T10:00:00+00:00",
                     "client": "local",
                     "player": None,
-                    "message": "Day 2 begins. AP: alice 39, bob 40 (cap 40).",
+                    "team": None,
+                    "message": "Day 2 begins. Everyone gets +20 AP, up to their team's cap.",
                 },
             ],
         )
@@ -170,6 +172,66 @@ class EventTest(ServiceTestCase):
         self.assertEqual([e["version"] for e in self.service.events(0)["events"]], [3, 4, 5])
 
 
+class TeamEventTest(ServiceTestCase):
+    def test_teams_only_see_their_own_events_and_new_days(self):
+        self.service.move("alice", ["se"])
+        self.service.move("erin", ["nw"])
+        self.service.end_day()
+
+        def who(team):
+            return [e["player"] for e in self.service.events(0, team)["events"]]
+
+        self.assertEqual(who("a"), ["alice", None])
+        self.assertEqual(who("B"), ["erin", None])
+        self.assertEqual(who(None), ["alice", "erin", None])
+
+    def test_unknown_team(self):
+        from friendslop.views import UnknownTeam
+
+        with self.assertRaises(UnknownTeam):
+            self.service.events(0, "x")
+
+    def test_view_of_each_team(self):
+        self.assertEqual(self.service.view("b")["base"], {"x": 24, "y": 24})
+
+
+class DailyResetTest(ServiceTestCase):
+    """The clock starts at 09:00 UTC on 2026-12-07; the next day starts at 05:00 UTC (06:00 Budapest)."""
+
+    def test_new_day_arrives_with_the_next_request(self):
+        self.service.game.ap["alice"] = 5
+        self.clock.advance(hours=20)  # 05:00 UTC next day
+        view = self.service.view("a")
+        self.assertEqual((view["day"], view["players"][0]["ap"]), (2, 25))
+        events = self.service.events(0)["events"]
+        self.assertEqual(
+            [(e["client"], e["message"]) for e in events],
+            [("clock", "Day 2 begins. Everyone gets +20 AP, up to their team's cap.")],
+        )
+        self.assertEqual(self.saved()["day"], 2)
+
+    def test_no_new_day_before_six(self):
+        self.clock.advance(hours=19, minutes=59)
+        self.assertEqual(self.service.view("a")["day"], 1)
+        self.assertEqual(self.service.events(0)["events"], [])
+
+    def test_actions_use_the_new_days_ap(self):
+        self.service.game.ap["alice"] = 0
+        self.assertFalse(self.service.move("alice", ["se"])["ok"])
+        self.clock.advance(days=1)
+        self.assertTrue(self.service.move("alice", ["se"])["ok"])
+
+    def test_days_that_passed_while_closed_are_applied_on_open(self):
+        self.service.close()
+        self.clock.advance(days=3)
+        self.service = self.make_service(clock=self.clock)
+        self.assertEqual(self.service.game.day, 4)
+        self.assertIn("(3 days have passed)", self.service.events(0)["events"][0]["message"])
+
+    def test_new_game_starts_the_clock(self):
+        self.assertEqual(self.saved()["ap_updated_at"], "2026-12-07T09:00:00+00:00")
+
+
 class ConcurrencyTest(ServiceTestCase):
     def test_parallel_actions_are_not_lost(self):
         self.service.close()
@@ -188,7 +250,9 @@ class ConcurrencyTest(ServiceTestCase):
             t.join()
         self.assertEqual(self.service.version, 2 * 100 + 50)
         self.assertEqual(self.service.game.day, 51)
-        self.assertEqual(self.service.game.players, {"alice": (0, 0), "bob": (0, 0)})
+        self.assertEqual(
+            (self.service.game.players["alice"], self.service.game.players["bob"]), ((0, 0), (0, 0))
+        )
         self.assertEqual(self.saved()["day"], 51)
 
 

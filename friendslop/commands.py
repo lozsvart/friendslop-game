@@ -2,9 +2,9 @@
 
 :pick           pick up the item on the character's tile
 :drop           drop the carried item
-:throw [who]    throw to a teammate by name or number; with one teammate 'who' can be left out
-:throw base     throw onto base A (also ':throw a')
-:turn           end the day
+:throw [who]    throw to a teammate by name or number (their place in the team)
+:throw base     throw onto your team's base
+:turn           start the next day now (admin/debug: days normally start at 06:00 Budapest)
 """
 
 from .game import BASE
@@ -41,7 +41,7 @@ def _throw(game, player, args):
     if game.carrying.get(player) is None:
         # Having nothing to throw is reported before any problem with the target.
         return game.throw(player, BASE)
-    if args and args[0].lower() in ("base", "a"):
+    if args and args[0].lower() == "base":
         return game.throw(player, BASE)
     return game.throw(player, find_teammate(game, player, args))
 
@@ -54,16 +54,17 @@ COMMANDS = {"pick": _pick, "drop": _drop, "throw": _throw, "turn": _turn}
 
 
 def find_teammate(game, player, args):
-    """Resolve the throw target from a name, a number, or (with 2 players) nothing."""
-    names = list(game.players)
-    others = [n for n in names if n != player]
+    """Resolve the throw target: a name, a number (position in the team), or nothing
+    when the player has only one teammate."""
+    team = game.members(game.team_of[player])
+    others = [n for n in team if n != player]
     if not args:
         if len(others) == 1:
             return others[0]
-        raise CommandError(f"Throw to whom? :throw <{'|'.join(others)}>")
+        raise CommandError(f"Throw to whom? :throw <{'|'.join(others)}|base>")
     who = args[0].lower()
-    if who.isdigit() and 1 <= int(who) <= len(names):
-        who = names[int(who) - 1]
-    if who not in names:
-        raise CommandError(f"No player called '{args[0]}'. Players: {', '.join(names)}")
-    return who  # throwing to yourself is refused by the game (SelfThrow)
+    if who.isdigit() and 1 <= int(who) <= len(team):
+        who = team[int(who) - 1]
+    if who not in game.players:
+        raise CommandError(f"No player called '{args[0]}'. Teammates: {', '.join(others)}")
+    return who  # the game refuses yourself (SelfThrow) and the other team (NotTeammate)

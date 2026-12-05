@@ -63,7 +63,15 @@ class HttpBackendTest(unittest.TestCase):
     def test_refusals_come_back_as_dicts(self):
         self.assertEqual(self.backend.command("alice", "drop")["ok"], False)
         self.assertEqual(self.backend.move("alice", ["n"])["stopped"], "alice can't move: edge of the map.")
-        self.assertEqual(self.backend.view("b")["error"], "team B isn't in the game yet")
+        self.assertEqual(self.backend.view("x")["error"], "unknown team 'x'")
+
+    def test_events_for_one_team(self):
+        since = self.backend.events()["version"]
+        self.backend.move("erin", ["nw"])
+        self.backend.move("alice", ["se"])
+        self.assertEqual([e["player"] for e in self.backend.events(since, "b")["events"]], ["erin"])
+        self.backend.move("erin", ["se"])
+        self.backend.move("alice", ["nw"])
 
     def test_command(self):
         self.assertTrue(self.backend.command("alice", "turn")["message"].startswith("Day "))

@@ -37,9 +37,29 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((body["team"], body["version"], body["ap_enabled"]), ("a", 0, True))
         self.assertEqual(body["terrain"][0][:3], "A..")
 
-    def test_team_b_and_unknown_team_are_404(self):
-        self.assertEqual(self.client.get("/teams/b/map").get_json()["error"], "team B isn't in the game yet")
-        self.assertEqual(self.client.get("/teams/x/map").status_code, 404)
+    def test_team_b_map(self):
+        body = self.client.get("/teams/b/map").get_json()
+        self.assertEqual((body["team"], body["base"]), ("b", {"x": 24, "y": 24}))
+        self.assertEqual([p["name"] for p in body["players"]], ["erin", "frank", "grace", "heidi"])
+
+    def test_unknown_team_is_404(self):
+        response = self.client.get("/teams/x/map")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.get_json()["error"], "unknown team 'x'")
+        self.assertEqual(self.client.get("/events?team=x").status_code, 404)
+
+    def test_events_for_one_team(self):
+        self.post("/players/alice/move", {"steps": ["se"]})
+        self.post("/players/erin/move", {"steps": ["nw"]})
+        players = [e["player"] for e in self.client.get("/events?since=0&team=b").get_json()["events"]]
+        self.assertEqual(players, ["erin"])
+
+    def test_throw_to_the_other_team_is_409(self):
+        self.service.game.players["erin"] = (1, 1)
+        self.service.game.carrying["alice"] = {"sym": "r", "name": "rope", "weight": 1}
+        response = self.post("/players/alice/throw", {"target": "erin"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("on the other team", response.get_json()["error"])
 
     def test_events(self):
         self.post("/players/alice/move", {"steps": ["se"]}, client="script")
@@ -77,9 +97,9 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(self.post("/players/alice/move", body).status_code, 400, body)
 
     def test_unknown_player_is_404(self):
-        response = self.post("/players/carol/pick")
+        response = self.post("/players/zed/pick")
         self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.get_json()["error"], "no player called 'carol'")
+        self.assertEqual(response.get_json()["error"], "no player called 'zed'")
 
     def test_pick_then_throw_to_teammate_on_base(self):
         self.service.game.players["alice"] = ROPE
@@ -111,7 +131,7 @@ class ServerTest(unittest.TestCase):
 
     def test_turn(self):
         body = self.post("/turn").get_json()
-        self.assertEqual(body["message"], "Day 2 begins. AP: alice 40, bob 40 (cap 40).")
+        self.assertEqual(body["message"], "Day 2 begins. Everyone gets +20 AP, up to their team's cap.")
 
     def test_wrong_method_and_unknown_path(self):
         self.assertEqual(self.client.post("/teams/a/map").status_code, 405)
