@@ -5,3 +5,9 @@ __pycache__/
 *.json.lock
 .coverage
 htmlcov/
+*.db
+*.db-wal
+*.db-shm
+*.db.lock
+*.before-restore-*
+backups/

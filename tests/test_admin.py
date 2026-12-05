@@ -1,0 +1,185 @@
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+
+from friendslop import admin, cli, db
+from friendslop.db import GameStore
+from friendslop.service import GameService
+from tests.helpers import GRID, MAP_ITEMS, FakeClock
+
+NOW = datetime(2026, 12, 7, 3, 0, tzinfo=UTC)
+
+# A save in the one-team JSON format of earlier versions.
+OLD_SAVE = {
+    "players": {"alice": [4, 4], "bob": [8, 8]},
+    "seen": [[0, 0], [4, 4], [8, 8]],
+    "items": [{"x": 10, "y": 1, "sym": "R", "name": "relic", "weight": 3}],
+    "carrying": {"alice": None, "bob": {"sym": "r", "name": "rope", "weight": 1}},
+    "delivered": ["pickaxe"],
+    "unlocked": ["#"],
+    "ap": {"alice": 13, "bob": 8},
+    "day": 8,
+}
+
+
+class AdminTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.db = self.dir / "friendslop.db"
+        self.json = self.dir / "friendslop-state.json"
+        self.json.write_text(json.dumps(OLD_SAVE))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stored(self, path=None):
+        store = GameStore(path or self.db)
+        try:
+            return store.load()
+        finally:
+            store.close()
+
+    def service(self):
+        return GameService(self.db, GRID, MAP_ITEMS, clock=FakeClock())
+
+    def run_main(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            admin.main(list(argv))
+        return out.getvalue()
+
+
+class ImportTest(AdminTestCase):
+    def test_import_an_old_save(self):
+        admin.import_json(self.json, self.db, now=NOW)
+        game = self.stored()
+        self.assertEqual((game.day, game.players["alice"], game.ap["bob"]), (8, (4, 4), 8))
+        self.assertEqual(game.carrying["bob"]["name"], "rope")
+        self.assertEqual((game.teams["a"].delivered, game.teams["a"].unlocked), (["pickaxe"], {"#"}))
+        self.assertEqual(game.items[(10, 1)]["name"], "relic")
+        self.assertEqual(len(game.players), 8)  # the rest of the roster joins at the bases
+        self.assertEqual(db.check(self.db), [])
+
+    def test_the_imported_game_plays_on(self):
+        admin.import_json(self.json, self.db, now=NOW)
+        service = self.service()
+        try:
+            self.assertEqual(service.view("a")["day"], 8)
+            self.assertTrue(service.move("alice", ["se"])["ok"])
+        finally:
+            service.close()
+
+    def test_import_does_not_replace_a_game_without_force(self):
+        admin.import_json(self.json, self.db, now=NOW)
+        with self.assertRaisesRegex(admin.AdminError, "already has a game"):
+            admin.import_json(self.json, self.db, now=NOW)
+        OLD_SAVE_DAY_9 = dict(OLD_SAVE, day=9)
+        self.json.write_text(json.dumps(OLD_SAVE_DAY_9))
+        admin.import_json(self.json, self.db, force=True, now=NOW)
+        self.assertEqual(self.stored().day, 9)
+
+    def test_import_refuses_while_the_game_is_open(self):
+        service = self.service()
+        try:
+            with self.assertRaisesRegex(admin.AdminError, "open in another process"):
+                admin.import_json(self.json, self.db, force=True, now=NOW)
+        finally:
+            service.close()
+
+    def test_missing_json(self):
+        with self.assertRaisesRegex(admin.AdminError, "doesn't exist"):
+            admin.import_json(self.dir / "nope.json", self.db)
+
+
+class BackupRestoreTest(AdminTestCase):
+    def setUp(self):
+        super().setUp()
+        admin.import_json(self.json, self.db, now=NOW)
+        self.backups = self.dir / "backups"
+
+    def test_backup_while_the_game_runs(self):
+        service = self.service()
+        try:
+            service.move("alice", ["se"])
+            target = admin.backup(self.db, self.backups, now=NOW)
+        finally:
+            service.close()
+        self.assertEqual(target.name, "friendslop-20261207-030000.db")
+        self.assertEqual(self.stored(target).players["alice"], (5, 5))
+
+    def test_old_backups_are_pruned(self):
+        for hour in range(5):
+            admin.backup(self.db, self.backups, keep=3, now=NOW.replace(hour=hour))
+        names = sorted(p.name for p in self.backups.iterdir())
+        self.assertEqual(names, [f"friendslop-20261207-0{h}0000.db" for h in (2, 3, 4)])
+
+    def test_restore_brings_back_the_backup_and_keeps_the_current_file(self):
+        backup = admin.backup(self.db, self.backups, now=NOW)
+        service = self.service()
+        service.move("alice", ["se", "se"])  # play on after the backup
+        service.close()
+        kept = admin.restore(backup, self.db, now=NOW)
+        self.assertEqual(self.stored().players["alice"], (4, 4))  # as in the backup
+        self.assertEqual(self.stored(kept).players["alice"], (6, 6))  # what was replaced
+        self.assertEqual(db.check(self.db), [])
+
+    def test_restore_refuses_while_the_game_is_open(self):
+        backup = admin.backup(self.db, self.backups, now=NOW)
+        service = self.service()
+        try:
+            with self.assertRaisesRegex(admin.AdminError, "open in another process"):
+                admin.restore(backup, self.db)
+        finally:
+            service.close()
+
+    def test_restore_refuses_a_bad_backup(self):
+        junk = self.dir / "junk.db"
+        junk.write_bytes(b"x" * 4096)
+        with self.assertRaisesRegex(admin.AdminError, "isn't a usable backup"):
+            admin.restore(junk, self.db)
+        self.assertEqual(self.stored().day, 8)  # untouched
+
+    def test_restore_into_an_empty_place(self):
+        backup = admin.backup(self.db, self.backups, now=NOW)
+        fresh = self.dir / "fresh.db"
+        self.assertIsNone(admin.restore(backup, fresh))
+        self.assertEqual(self.stored(fresh).day, 8)
+
+
+class CommandLineTest(AdminTestCase):
+    def test_check(self):
+        admin.import_json(self.json, self.db, now=NOW)
+        self.assertIn(
+            "ok (schema 1, day 8, 8 players, version 0)", self.run_main("check", "--db", str(self.db))
+        )
+        with self.assertRaises(SystemExit) as ctx:
+            admin.main(["check", "--db", str(self.dir / "missing.db")])
+        self.assertIn("doesn't exist", str(ctx.exception.code))
+
+    def test_import_backup_restore_commands(self):
+        out = self.run_main("import", str(self.json), "--db", str(self.db))
+        self.assertIn("day 8, 8 players", out)
+        out = self.run_main("backup", "--db", str(self.db), "--dir", str(self.dir / "b"))
+        backup = out.split(" to ")[1].strip()
+        out = self.run_main("restore", backup, "--db", str(self.db))
+        self.assertIn("The previous database is kept as", out)
+
+    def test_legacy_hint(self):
+        self.assertIn("friendslop-admin import", admin.legacy_hint(self.db))
+        admin.import_json(self.json, self.db, now=NOW)
+        self.assertIsNone(admin.legacy_hint(self.db))  # the database exists now
+
+    def test_terminal_refuses_to_start_over_an_unimported_save(self):
+        with self.assertRaises(SystemExit) as ctx:
+            cli.main(["--db", str(self.db)])
+        self.assertIn("friendslop-admin import", str(ctx.exception.code))
+        self.assertFalse(self.db.exists())  # no empty game was created
+
+
+if __name__ == "__main__":
+    unittest.main()

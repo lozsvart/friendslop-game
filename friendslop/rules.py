@@ -60,10 +60,13 @@ DIRECTIONS = {
 EDGE, OBSTACLE, SQUEEZE = "edge", "obstacle", "squeeze"
 
 
-def make_item(name):
-    """An item is a small dict so it can move between tiles and players."""
+def make_item(name, item_id=None):
+    """An item is a small dict so it can move between tiles and players.
+
+    item_id identifies it in the database; storage assigns one if it's missing.
+    """
     sym, weight = ITEM_TYPES[name]
-    return {"sym": sym, "name": name, "weight": weight}
+    return {"id": item_id, "sym": sym, "name": name, "weight": weight}
 
 
 def throw_range(item):

@@ -257,7 +257,7 @@ class Game:
             players=players,
             team_of={p: team for team, names in roster.items() for p in names},
             teams=teams,
-            items={pos: make_item(name) for pos, name in map_items.items()},
+            items={pos: make_item(name, i) for i, (pos, name) in enumerate(sorted(map_items.items()), 1)},
             carrying={p: None for p in players},
             ap={p: AP_PER_DAY for p in players},
             ap_updated_at=now,

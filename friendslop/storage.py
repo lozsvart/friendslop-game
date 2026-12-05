@@ -69,14 +69,15 @@ def from_dict(raw, grid, map_items, ap_enabled=True, roster=ROSTER):
             if name is None:
                 continue
             entry = {"x": entry[0], "y": entry[1], "name": name}
-        items[(entry["x"], entry["y"])] = make_item(entry["name"])
+        items[(entry["x"], entry["y"])] = make_item(entry["name"], entry.get("id"))
 
     carrying = {}
     for p in players:
         held = raw.get("carrying", {}).get(p)
         if isinstance(held, dict):
-            held = held["name"]
-        carrying[p] = make_item(held) if held else None  # older saves stored only the name
+            carrying[p] = make_item(held["name"], held.get("id"))
+        else:  # older saves stored only the name
+            carrying[p] = make_item(held) if held else None
 
     winner = raw.get("winner")
     if "winner" not in raw:  # older saves: the only team won once it had 4 relics

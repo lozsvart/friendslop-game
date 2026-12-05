@@ -3,7 +3,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from friendslop import storage
+from friendslop.db import GameStore
 from friendslop.game import UnknownPlayer
 from friendslop.service import BadRequest, GameLocked, GameService
 from tests.helpers import GRID, MAP_ITEMS, ROPE, FakeClock
@@ -12,7 +15,7 @@ from tests.helpers import GRID, MAP_ITEMS, ROPE, FakeClock
 class ServiceTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.state = Path(self.tmp.name) / "state.json"
+        self.state = Path(self.tmp.name) / "game.db"
         self.service = self.make_service()
 
     def tearDown(self):
@@ -24,7 +27,12 @@ class ServiceTestCase(unittest.TestCase):
         return GameService(self.state, GRID, MAP_ITEMS, **kwargs)
 
     def saved(self):
-        return json.loads(self.state.read_text())
+        """What the database holds right now, in the JSON save format (easy to compare)."""
+        store = GameStore(self.state)
+        try:
+            return json.loads(json.dumps(storage.to_dict(store.load())))
+        finally:
+            store.close()
 
 
 class StartupTest(ServiceTestCase):
@@ -73,10 +81,10 @@ class MoveTest(ServiceTestCase):
         self.assertEqual(result["position"], {"x": 1, "y": 0})
 
     def test_fully_refused_move_changes_nothing(self):
-        before = self.state.read_text()
+        before = self.saved()
         result = self.service.move("alice", ["n"])
         self.assertEqual((result["ok"], result["messages"], result["version"]), (False, [], 0))
-        self.assertEqual(self.state.read_text(), before)
+        self.assertEqual(self.saved(), before)
         self.assertEqual(self.service.events()["events"], [])
 
     def test_bad_steps(self):
@@ -160,16 +168,15 @@ class EventTest(ServiceTestCase):
         self.assertEqual(now.tzinfo, UTC)
         self.assertLess(abs((datetime.now(UTC) - now).total_seconds()), 5)
 
-    def test_old_events_are_dropped(self):
-        from friendslop import service as service_module
+    def test_events_come_in_pages(self):
+        for _ in range(5):
+            self.service.end_day()
+        with mock.patch("friendslop.db.MAX_EVENTS_PER_READ", 3):
+            from friendslop import db
 
-        old, service_module.MAX_EVENTS = service_module.MAX_EVENTS, 3
-        try:
-            for _ in range(5):
-                self.service.end_day()
-        finally:
-            service_module.MAX_EVENTS = old
-        self.assertEqual([e["version"] for e in self.service.events(0)["events"]], [3, 4, 5])
+            first = self.service.store.events(0, limit=db.MAX_EVENTS_PER_READ)
+        self.assertEqual([e["version"] for e in first], [1, 2, 3])
+        self.assertEqual([e["version"] for e in self.service.events(3)["events"]], [4, 5])
 
 
 class TeamEventTest(ServiceTestCase):
@@ -230,6 +237,61 @@ class DailyResetTest(ServiceTestCase):
 
     def test_new_game_starts_the_clock(self):
         self.assertEqual(self.saved()["ap_updated_at"], "2026-12-07T09:00:00+00:00")
+
+
+class PersistenceTest(ServiceTestCase):
+    def reopen(self):
+        self.service.close()
+        self.service = self.make_service(clock=self.clock)
+
+    def test_state_events_and_version_survive_a_restart(self):
+        self.service.move("alice", ["se", "se"], client="api")
+        self.service.game.players["bob"] = ROPE
+        self.service.pick("bob")
+        before = self.saved()
+        self.reopen()
+        self.assertEqual(self.saved(), before)
+        self.assertEqual(self.service.version, 3)
+        events = self.service.events(0)["events"]
+        self.assertEqual(
+            [(e["version"], e["client"], e["player"]) for e in events],
+            [(1, "api", "alice"), (2, "api", "alice"), (3, "local", "bob")],
+        )
+        self.assertEqual(self.service.move("alice", ["se"])["version"], 4)  # versions keep counting
+
+    def test_new_game_starts_a_new_event_log(self):
+        self.service.move("alice", ["se"])
+        self.service.close()
+        self.service = self.make_service(clock=self.clock, new=True)
+        self.assertEqual((self.service.version, self.service.events(0)["events"]), (0, []))
+        self.assertEqual(self.saved()["players"]["alice"], [0, 0])
+
+    def test_a_failed_write_changes_nothing_in_memory_or_on_disk(self):
+        before = self.saved()
+        with mock.patch.object(self.service.store, "_write_state", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.service.move("alice", ["se"])
+        self.assertEqual(self.service.game.players["alice"], (0, 0))  # reloaded from the database
+        self.assertEqual(self.saved(), before)
+        self.assertEqual((self.service.version, self.service.events(0)["events"]), (0, []))
+        self.assertTrue(self.service.move("alice", ["se"])["ok"])  # and the game carries on
+
+    def test_events_are_written_with_the_state(self):
+        statements = []
+        self.service.store.conn.set_trace_callback(lambda sql: statements.append(sql.split()[0]))
+        try:
+            self.service.move("alice", ["se", "se"])
+        finally:
+            self.service.store.conn.set_trace_callback(None)
+        self.assertEqual(statements.count("BEGIN"), 1)  # two steps and their events: one transaction
+        self.assertEqual(statements.count("COMMIT"), 1)
+
+    def test_item_ids_are_stable(self):
+        self.service.game.players["alice"] = ROPE
+        rope_id = self.service.game.items[ROPE]["id"]
+        self.service.pick("alice")
+        self.reopen()
+        self.assertEqual(self.service.game.carrying["alice"]["id"], rope_id)
 
 
 class ConcurrencyTest(ServiceTestCase):

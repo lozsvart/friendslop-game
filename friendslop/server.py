@@ -2,7 +2,7 @@
 game: it keeps it in memory, saves after every change, and terminals connect to
 it as clients.
 
-    friendslop-server [--host 127.0.0.1] [--port 8000] [--state PATH] [--new] [--no-ap]
+    friendslop-server [--host 127.0.0.1] [--port 8000] [--db PATH] [--new] [--no-ap]
 
 See README.md for the endpoints and examples.
 """
@@ -13,12 +13,12 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request
 
+from .admin import DB_FILE, legacy_hint
+from .db import SchemaTooNew
 from .game import UnknownPlayer
 from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
 from .service import BadRequest, GameLocked, GameService
 from .views import UnknownTeam
-
-STATE_FILE = Path("friendslop-state.json")  # in the current directory
 
 
 def create_app(service):
@@ -113,14 +113,17 @@ def main(argv=None):
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--state", default=str(STATE_FILE), help="save file")
+    parser.add_argument("--db", default=str(DB_FILE), help="game database (default: friendslop.db)")
     parser.add_argument("--new", action="store_true", help="start a new game")
     parser.add_argument("--no-ap", action="store_true", help="every action is free")
     args = parser.parse_args(argv)
+    hint = legacy_hint(args.db)
+    if hint and not args.new:
+        sys.exit(hint + "\nOr start a new game with --new.")
     try:
         grid, map_items = load_map(SAMPLE_MAP_FILE)
-        service = GameService(Path(args.state), grid, map_items, ap_enabled=not args.no_ap, new=args.new)
-    except (MapError, GameLocked) as e:
+        service = GameService(Path(args.db), grid, map_items, ap_enabled=not args.no_ap, new=args.new)
+    except (MapError, GameLocked, SchemaTooNew) as e:
         sys.exit(str(e))
     try:
         create_app(service).run(host=args.host, port=args.port, threaded=True)

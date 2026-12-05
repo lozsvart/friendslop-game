@@ -13,6 +13,7 @@ server = ["flask>=3.0,<4"]
 [project.scripts]
 friendslop = "friendslop.cli:main"
 friendslop-server = "friendslop.server:main"
+friendslop-admin = "friendslop.admin:main"
 
 [dependency-groups]
 dev = [
@@ -52,6 +53,8 @@ files = [
     "friendslop/commands.py",
     "friendslop/views.py",
     "friendslop/service.py",
+    "friendslop/db.py",
+    "friendslop/admin.py",
 ]
 
 [tool.coverage.run]

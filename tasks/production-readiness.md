@@ -19,7 +19,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 |---|---|
 | 0. Foundations | **Done** (2026-12-05) |
 | 1. Complete the core game | **In progress**: points 1 (teams) and 2 (daily AP) done (2026-12-05) |
-| 2. Persistence (SQLite) | not started |
+| 2. Persistence (SQLite) | **Done** (2026-12-05) |
 | 3. Identity and access | not started |
 | 4. API for real use | not started |
 | 5. Deployment and operations | not started |
@@ -39,7 +39,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | Deadline ~14 days, tie-break on total items | — (only the 4-relic win) |
 | Bonuses such as −1 item weight / outpost discount; boots and toolkit effects | boots/toolkit do nothing; non-key weights guessed as 1 |
 | Seeded, mirrored map generation | one hand-made `sample-map.txt` |
-| Events feed, scoreboard, team chat and markers | events in memory only (lost on restart); no scoreboard, chat or markers |
+| Events feed, scoreboard, team chat and markers | events stored in SQLite (Phase 2); no scoreboard, chat or markers |
 | Vision radius (open question) | 2, plus lenses |
 | Several items per tile? | one item per tile (prototype simplification) |
 
@@ -48,10 +48,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - No `POST /auth` or player tokens; anyone can move anyone.
   - A terminal controls a whole team of four; in the design each person controls one player.
   - Team views aren't access-controlled.
-- **Persistence:**
-  - The JSON save is rewritten on every change, with no history or backups.
-  - Events are lost on restart and versions reset.
-  - The design calls for SQLite (players, tiles, items, team_unlocks, team_vision, structures, events).
+- **Persistence:** ~~JSON save with no backups; events lost on restart; SQLite still to come~~. Done in Phase 2: SQLite with migrations, a persistent event log, backups and restore. Off-machine backup copies are part of Phase 5.
 - **Serving:**
   - Flask's development server with no HTTPS.
   - The single in-memory owner can't run under several worker processes.
@@ -118,12 +115,29 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 6. **Open design decisions** (needs the designer's input): vision radius, weights and effects for boots, toolkit, satchel and lens (e.g. boots give −1 weight), and multiple items per tile.
 7. **Map generation:** a seeded, mirrored generator that is checked with the existing reachability approach (the key-chain test in `tests/test_game.py`). `sample-map.txt` stays as a fixture.
 
-### Phase 2: Persistence (SQLite)
-- A `storage` backend on SQLite following the design's data model, plus an `events` table so the event log and versions survive restarts.
-- Each action is one transaction. Schema migrations, starting with a plain versioned SQL file per migration.
-- An import tool for the existing `friendslop-state.json` format (reuse `storage.from_dict`).
-- Nightly backup with `sqlite3 .backup`, and a documented restore.
-- The service still serialises writes. With SQLite as the source of truth, the server can restart at any time without losing anything.
+### Phase 2: Persistence (SQLite): **done** (2026-12-05)
+- [x] A `storage` backend on SQLite following the design's data model, plus an `events` table so the event log and versions survive restarts.
+  - `friendslop/db.py` (`GameStore`) stores the game in `friendslop.db`. Tables: `game`, `tiles`, `teams`, `players`, `items`, `team_vision`, `team_unlocks`, `deliveries` and `events`.
+  - The terrain is copied in when a game is created, so a running game doesn't change if the map file does.
+  - Items have stable ids (needed for `stolen_at` later).
+  - The database enforces one item per tile and one per carrier.
+  - Event ids are the game's version: they keep counting across restarts, and `--new` starts a fresh log.
+  - `structures` (outposts) will come with Phase 1.4.
+- [x] Each action is one transaction. Schema migrations, starting with a plain versioned SQL file per migration.
+  - `GameStore.commit(game, events)` writes the state and the action's events in one `BEGIN IMMEDIATE … COMMIT`. A multi-step move is one transaction too.
+  - If a write fails, the service reloads the game from the database, so memory and disk never disagree.
+  - Settings: WAL mode and `synchronous = FULL`.
+  - Migrations are `friendslop/migrations/NNNN_name.sql`, tracked with `PRAGMA user_version`. A database from a newer game version is refused.
+- [x] An import tool for the existing `friendslop-state.json` format (reuse `storage.from_dict`).
+  - `friendslop-admin import`. The terminal and the server refuse to start next to an unimported JSON save, so no game silently starts over.
+- [x] Nightly backup with `sqlite3 .backup`, and a documented restore.
+  - `friendslop-admin backup` uses SQLite's online backup API (what `.backup` uses), is safe while the game runs, checks each backup and keeps the newest 14.
+  - The README has the cron line and the restore steps. `friendslop-admin restore` refuses while the game is open, checks the backup, and keeps the replaced file.
+  - `friendslop-admin check` runs the integrity and foreign-key checks.
+- [x] The service still serialises writes. With SQLite as the source of truth, the server can restart at any time without losing anything.
+  - Checked end to end: `kill -9` of the server, restart, and the state, events and version all survived.
+  - A move takes about 1 ms over HTTP, including the commit.
+  - On macOS, `synchronous = FULL` doesn't force the disk's own cache to flush (`PRAGMA fullfsync` would). The Linux host planned for Phase 5 doesn't need it.
 
 ### Phase 3: Identity and access
 - **Game setup:** admin CLI `friendslop-admin create-game --players players.csv` creates the game and prints one secret per player, to send privately.
