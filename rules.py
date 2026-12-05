@@ -1,0 +1,92 @@
+"""Game constants and small pure helpers. No state, no I/O, no text for players."""
+
+SIZE = 25
+VISION_RADIUS = 2  # king-moves; the design doc doesn't fix a number yet
+PLAYERS = ["alice", "bob"]
+BASE_A = (0, 0)
+
+OBSTACLES = {"~": "river", "#": "rock wall", ":": "chasm"}
+TERRAIN_NAMES = {".": "plains", "f": "forest", "h": "hills", "A": "base A", "B": "base B"}
+TERRAIN_SYMBOLS = set(TERRAIN_NAMES) | set(OBSTACLES)
+
+# Items that can be delivered to base, and the obstacle each one unlocks for the team.
+DELIVERY_UNLOCKS = {"rope": "~", "pickaxe": "#", "bridge kit": ":"}
+RELICS_TO_WIN = 4  # first team to deliver 4 of the 7 relics wins
+
+# Action points (design doc: "AP cost table (initial)")
+AP_PER_DAY, AP_CAP, SATCHEL_AP_BONUS = 20, 40, 5
+TERRAIN_COST = {"f": 2, "h": 2}  # everything else (plains, bases, crossed obstacles) costs 1
+PICK_COST, DROP_COST, THROW_COST = 1, 0, 2
+
+# Every kind of item a map can place: name -> (map symbol, weight).
+# Weights of the keys and relics come from the design doc; it doesn't give the
+# others yet, so they weigh 1.
+ITEM_TYPES = {
+    "rope": ("r", 1), "pickaxe": ("p", 2), "bridge kit": ("b", 2), "relic": ("R", 3),
+    "satchel": ("*", 1), "vision lens": ("*", 1), "boots": ("*", 1), "toolkit": ("*", 1),
+}
+MAX_THROW = 7
+
+# y grows downward, so north is -1.
+DIRECTIONS = {
+    "n": (0, -1), "ne": (1, -1), "e": (1, 0), "se": (1, 1),
+    "s": (0, 1), "sw": (-1, 1), "w": (-1, 0), "nw": (-1, -1),
+}
+
+# Reasons try_step can refuse a step.
+EDGE, OBSTACLE, SQUEEZE = "edge", "obstacle", "squeeze"
+
+
+def make_item(name):
+    """An item is a small dict so it can move between tiles and players."""
+    sym, weight = ITEM_TYPES[name]
+    return {"sym": sym, "name": name, "weight": weight}
+
+
+def throw_range(item):
+    return MAX_THROW - item["weight"]
+
+
+def king_distance(a, b):
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+
+
+def on_map(x, y):
+    return 0 <= x < SIZE and 0 <= y < SIZE
+
+
+def blocked(grid, x, y, unlocked=()):
+    if not on_map(x, y):
+        return True
+    return grid[y][x] in OBSTACLES and grid[y][x] not in unlocked
+
+
+def try_step(grid, pos, delta, unlocked=()):
+    """Return (new_pos, None), or (pos, reason) with reason EDGE, OBSTACLE or SQUEEZE.
+
+    unlocked holds the obstacle symbols the team can already cross.
+    """
+    dx, dy = delta
+    x, y = pos
+    nx, ny = x + dx, y + dy
+    if not on_map(nx, ny):
+        return pos, EDGE
+    if blocked(grid, nx, ny, unlocked):
+        return pos, OBSTACLE
+    if dx and dy and blocked(grid, x + dx, y, unlocked) and blocked(grid, x, y + dy, unlocked):
+        return pos, SQUEEZE
+    return (nx, ny), None
+
+
+def reveal(seen, pos, radius=VISION_RADIUS):
+    """Add every tile within radius king-moves of pos to the set seen."""
+    x, y = pos
+    for vy in range(y - radius, y + radius + 1):
+        for vx in range(x - radius, x + radius + 1):
+            if on_map(vx, vy):
+                seen.add((vx, vy))
+
+
+def move_cost(grid, pos, held=None):
+    """AP to step onto pos: terrain cost plus the weight of the carried item."""
+    return TERRAIN_COST.get(grid[pos[1]][pos[0]], 1) + (held["weight"] if held else 0)

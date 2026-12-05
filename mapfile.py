@@ -1,0 +1,82 @@
+"""Reading map files.
+
+A map file has two sections. Lines starting with ';' are comments ('#' is a
+rock wall, so it can't start a comment) and blank lines are ignored.
+
+    [terrain]
+    25 lines of 25 terrain symbols, one per row, y going down
+    [items]
+    x y name        one item per line, e.g. "10 1 relic" or "2 17 bridge kit"
+"""
+
+from rules import ITEM_TYPES, SIZE, TERRAIN_SYMBOLS, on_map
+
+
+class MapError(Exception):
+    """A problem in a map file. line is the 1-based line number, or None."""
+
+    def __init__(self, message, line=None, source="map"):
+        self.message, self.line, self.source = message, line, source
+        where = f"{source}:{line}" if line else source
+        super().__init__(f"{where}: {message}")
+
+
+def load_map(path):
+    """Read a map file. Returns (grid, items); raises MapError."""
+    return parse_map(path.read_text(encoding="utf-8"), source=path.name)
+
+
+def parse_map(text, source="map"):
+    """Parse map text. Returns (grid, items); raises MapError.
+
+    grid is 25 strings of terrain. items maps (x, y) to an item name.
+    """
+    sections = {}
+    current = None
+    for n, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1].strip().lower()
+            if current not in ("terrain", "items"):
+                raise MapError(f"unknown section [{current}]; use [terrain] and [items].", n, source)
+            sections.setdefault(current, [])
+        elif current is None:
+            raise MapError("expected a [terrain] or [items] section first.", n, source)
+        else:
+            sections[current].append((n, stripped))
+    grid = _parse_terrain(sections.get("terrain", []), source)
+    items = _parse_items(sections.get("items", []), source)
+    return grid, items
+
+
+def _parse_terrain(lines, source):
+    if len(lines) != SIZE:
+        raise MapError(f"[terrain] needs {SIZE} rows, found {len(lines)}.", None, source)
+    for y, (n, row) in enumerate(lines):
+        if len(row) != SIZE:
+            raise MapError(f"row {y} has {len(row)} tiles, expected {SIZE}.", n, source)
+        bad = set(row) - TERRAIN_SYMBOLS
+        if bad:
+            raise MapError(f"row {y} has unknown terrain {' '.join(sorted(bad))}. "
+                           f"Items go in the [items] section.", n, source)
+    return [row for _, row in lines]
+
+
+def _parse_items(lines, source):
+    items = {}
+    for n, text in lines:
+        parts = text.split(maxsplit=2)
+        if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            raise MapError(f"expected 'x y name', got '{text}'.", n, source)
+        pos = (int(parts[0]), int(parts[1]))
+        name = " ".join(parts[2].split()).lower()
+        if not on_map(*pos):
+            raise MapError(f"{pos} is off the {SIZE}x{SIZE} map.", n, source)
+        if name not in ITEM_TYPES:
+            raise MapError(f"unknown item '{name}'. Known: {', '.join(ITEM_TYPES)}.", n, source)
+        if pos in items:
+            raise MapError(f"there is already a {items[pos]} at {pos}; one item per tile.", n, source)
+        items[pos] = name
+    return items
