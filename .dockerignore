@@ -1,0 +1,16 @@
+# Only what the image needs: pyproject.toml, uv.lock, README.md, friendslop/, deploy/
+.git
+.github
+.venv
+**/__pycache__
+.coverage
+htmlcov
+tests
+tasks
+backups
+*.db
+*.db-*
+*.db.lock
+*.before-restore-*
+friendslop-state.json
+*.csv

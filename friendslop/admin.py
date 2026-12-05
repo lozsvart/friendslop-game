@@ -32,7 +32,12 @@ from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
 from .rules import BASES
 from .service import GameLocked, lock_game
 
-DB_FILE = Path("friendslop.db")  # in the current directory
+
+def default_db():
+    """$FRIENDSLOP_DB (as set in the Docker image), else friendslop.db in the current directory."""
+    return Path(os.environ.get("FRIENDSLOP_DB", "").strip() or "friendslop.db")
+
+
 LEGACY_JSON = Path("friendslop-state.json")
 BACKUP_PREFIX = "friendslop-"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,19}$")
@@ -41,6 +46,11 @@ MAX_PER_TEAM = 8  # the design plays 4 against 4
 
 class AdminError(Exception):
     """A problem to report to the admin, without a traceback."""
+
+
+def default_backup_dir(db_path):
+    """$FRIENDSLOP_BACKUP_DIR, else backups/ next to the database (as the nightly backup uses)."""
+    return Path(os.environ.get("FRIENDSLOP_BACKUP_DIR", "").strip() or Path(db_path).parent / "backups")
 
 
 def legacy_hint(db_path):
@@ -269,7 +279,7 @@ def main(argv=None):
 
     p = sub.add_parser("create-game", help="start a new game and print each player's login secret")
     p.add_argument("--players", required=True, help="CSV with a 'name,team' header and one player per line")
-    p.add_argument("--db", default=str(DB_FILE))
+    p.add_argument("--db", default=str(default_db()))
     p.add_argument("--map", default=str(SAMPLE_MAP_FILE), help="map file to play on")
     p.add_argument("--force", action="store_true", help="replace a game already in the database")
 
@@ -277,25 +287,27 @@ def main(argv=None):
     p.add_argument("players", nargs="*", help="player names")
     p.add_argument("--all", action="store_true", help="every player")
     p.add_argument("--admin", action="store_true", help="the admin secret")
-    p.add_argument("--db", default=str(DB_FILE))
+    p.add_argument("--db", default=str(default_db()))
 
     p = sub.add_parser("import", help="load an old friendslop-state.json save into the database")
     p.add_argument("json", help="the JSON save to import")
-    p.add_argument("--db", default=str(DB_FILE))
+    p.add_argument("--db", default=str(default_db()))
     p.add_argument("--map", default=str(SAMPLE_MAP_FILE), help="map the save was played on")
     p.add_argument("--force", action="store_true", help="replace a game already in the database")
 
     p = sub.add_parser("backup", help="copy the database to a timestamped file (safe while running)")
-    p.add_argument("--db", default=str(DB_FILE))
-    p.add_argument("--dir", default="backups", help="where backups go (default: backups)")
+    p.add_argument("--db", default=str(default_db()))
+    p.add_argument(
+        "--dir", help="where backups go (default: $FRIENDSLOP_BACKUP_DIR, else backups/ next to the database)"
+    )
     p.add_argument("--keep", type=int, default=14, help="newest backups to keep; 0 keeps all (default: 14)")
 
     p = sub.add_parser("restore", help="replace the database with a backup (stop the game first)")
     p.add_argument("backup", help="the backup file to restore")
-    p.add_argument("--db", default=str(DB_FILE))
+    p.add_argument("--db", default=str(default_db()))
 
     p = sub.add_parser("check", help="check the database's integrity and show a summary")
-    p.add_argument("--db", default=str(DB_FILE))
+    p.add_argument("--db", default=str(default_db()))
 
     args = parser.parse_args(argv)
     try:
@@ -315,7 +327,8 @@ def main(argv=None):
             print("Nobody can log in to it over the server yet: give everyone secrets with")
             print(f"    friendslop-admin reset-secret --all --admin --db {args.db}")
         elif args.command == "backup":
-            print(f"Backed up {args.db} to {backup(args.db, args.dir, args.keep)}")
+            backup_dir = args.dir or default_backup_dir(args.db)
+            print(f"Backed up {args.db} to {backup(args.db, backup_dir, args.keep)}")
         elif args.command == "restore":
             kept = restore(args.backup, args.db)
             print(f"Restored {args.db} from {args.backup}.")
@@ -323,7 +336,7 @@ def main(argv=None):
                 print(f"The previous database is kept as {kept}.")
         elif args.command == "check":
             print(check(args.db))
-    except (AdminError, MapError, db.SchemaTooNew) as e:
+    except (AdminError, MapError, db.SchemaTooNew, OSError) as e:
         sys.exit(f"friendslop-admin: {e}")
 
 

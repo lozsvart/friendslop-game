@@ -23,8 +23,9 @@ RELICS_TO_WIN = 4  # first team to deliver 4 of the 7 relics wins
 
 # Action points (design doc: "AP cost table (initial)")
 AP_PER_DAY, AP_CAP, SATCHEL_AP_BONUS = 20, 40, 5
-# Each day starts at 06:00 Budapest time: every player then gets AP_PER_DAY more.
-GAME_TZ = ZoneInfo("Europe/Budapest")
+# Each day starts at 06:00 in the game's time zone (FRIENDSLOP_TIMEZONE, default
+# Budapest): every player then gets AP_PER_DAY more.
+GAME_TZ = ZoneInfo("Europe/Budapest")  # the default; see game_timezone()
 DAY_STARTS_AT = time(6, 0)
 TERRAIN_COST = {"f": 2, "h": 2}  # everything else (plains, bases, crossed obstacles) costs 1
 PICK_COST, DROP_COST, THROW_COST = 1, 0, 2
@@ -118,19 +119,27 @@ def move_cost(grid, pos, held=None):
     return TERRAIN_COST.get(grid[pos[1]][pos[0]], 1) + (held["weight"] if held else 0)
 
 
+def game_timezone():
+    """The game's time zone: FRIENDSLOP_TIMEZONE, or Europe/Budapest."""
+    from .config import timezone_from_env  # read each time, so tests (and restarts) can change it
+
+    return timezone_from_env()
+
+
 def day_starts_between(start: datetime, end: datetime) -> int:
-    """How many daily resets (06:00 Budapest time) fall in (start, end].
+    """How many daily resets (06:00 in the game's time zone) fall in (start, end].
 
     Both times must be timezone-aware. Daylight saving is handled: the reset is
     always at 06:00 local time.
     """
     if end <= start:
         return 0
-    first, last = start.astimezone(GAME_TZ), end.astimezone(GAME_TZ)
+    tz = game_timezone()
+    first, last = start.astimezone(tz), end.astimezone(tz)
     count = 0
     day = first.date()
     while day <= last.date():
-        reset = datetime.combine(day, DAY_STARTS_AT, tzinfo=GAME_TZ)
+        reset = datetime.combine(day, DAY_STARTS_AT, tzinfo=tz)
         if first < reset <= last:
             count += 1
         day += timedelta(days=1)

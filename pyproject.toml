@@ -13,10 +13,18 @@ server = [
     "pydantic>=2.7,<3",
 ]
 
+# Running in production (the Docker image): gunicorn, error reports, off-machine backups.
+deploy = [
+    "gunicorn>=23,<24",
+    "sentry-sdk[flask]>=2,<3",
+    "boto3>=1.34,<2",
+]
+
 [project.scripts]
 friendslop = "friendslop.cli:main"
 friendslop-server = "friendslop.server:main"
 friendslop-admin = "friendslop.admin:main"
+friendslop-serve = "friendslop.serve:main"
 
 [dependency-groups]
 dev = [
@@ -63,6 +71,9 @@ files = [
     "friendslop/api.py",
     "friendslop/openapi.py",
     "friendslop/ratelimit.py",
+    "friendslop/config.py",
+    "friendslop/backups.py",
+    "friendslop/serve.py",
 ]
 
 [tool.coverage.run]

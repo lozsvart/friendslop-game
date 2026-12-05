@@ -1,10 +1,12 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest import mock
 
 from friendslop import admin, auth, cli, db
 from friendslop.db import GameStore
@@ -269,6 +271,22 @@ class CommandLineTest(AdminTestCase):
         backup = out.split(" to ")[1].strip()
         out = self.run_main("restore", backup, "--db", str(self.db))
         self.assertIn("The previous database is kept as", out)
+
+    def test_backup_goes_next_to_the_database_by_default(self):
+        admin.import_json(self.json, self.db, now=NOW)
+        out = self.run_main("backup", "--db", str(self.db))
+        self.assertIn(str(self.dir / "backups" / "friendslop-"), out)
+        other = self.dir / "elsewhere"
+        with mock.patch.dict(os.environ, {"FRIENDSLOP_BACKUP_DIR": str(other)}):
+            self.assertIn(str(other / "friendslop-"), self.run_main("backup", "--db", str(self.db)))
+
+    def test_file_errors_are_messages_not_tracebacks(self):
+        admin.import_json(self.json, self.db, now=NOW)
+        blocked = self.dir / "not-a-folder"
+        blocked.write_text("a file where the backup folder should be")
+        with self.assertRaises(SystemExit) as ctx:
+            admin.main(["backup", "--db", str(self.db), "--dir", str(blocked)])
+        self.assertTrue(str(ctx.exception.code).startswith("friendslop-admin: "))
 
     def test_legacy_hint(self):
         self.assertIn("friendslop-admin import", admin.legacy_hint(self.db))

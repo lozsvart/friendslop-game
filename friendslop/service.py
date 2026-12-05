@@ -48,6 +48,7 @@ class GameService:
         new=False,
         create_if_missing=True,
         client_id="local",
+        admin_secret=None,
         clock: Callable[[], datetime] = utc_now,
     ):
         """Open the game in db_path, or start one from grid and map_items if there is none
@@ -80,6 +81,8 @@ class GameService:
             # game is closed (friendslop-admin), so these can't go stale.
             self._token_players = self.store.tokens()
             self._admin_hash = self.store.admin_hash()
+            # An extra admin secret from the environment (e.g. a Fly secret), besides the stored one.
+            self._extra_admin_hash = auth.digest(admin_secret) if admin_secret else None
             self._tick()  # days that started while the game was closed
         except BaseException:
             self.close()
@@ -112,13 +115,15 @@ class GameService:
             return None
         token_hash = auth.digest(token)
         with self._lock:
-            if auth.same_digest(token_hash, self._admin_hash):
+            if auth.same_digest(token_hash, self._admin_hash) or auth.same_digest(
+                token_hash, self._extra_admin_hash
+            ):
                 return auth.ADMIN
             player = self._token_players.get(token_hash)
             return auth.Identity(player=player, team=self.game.team_of[player]) if player else None
 
     def can_log_in(self):
-        """Whether anyone could log in: at least one player has a secret."""
+        """Whether any player could log in: at least one of them has a secret."""
         with self._lock:
             return bool(self.store.players_with_secrets())
 

@@ -143,7 +143,7 @@ curl -X POST localhost:8000/v1/players/bob/move -H "Authorization: Bearer $TOKEN
 curl -s localhost:8000/v1/openapi.json > friendslop-openapi.json
 ```
 
-The server only listens on localhost unless `--host` says otherwise. It speaks plain HTTP, so tokens travel unencrypted: put it behind HTTPS (Phase 5) before opening it to a network.
+`friendslop-server` is the development server: it only listens on localhost unless `--host` says otherwise, and it speaks plain HTTP. **For a real game, deploy the production setup** (gunicorn behind HTTPS, on Fly.io or any Docker host): see [`docs/deploy.md`](docs/deploy.md).
 
 ## Running a game
 
@@ -207,13 +207,13 @@ uv run friendslop-admin import friendslop-state.json
 
 `create-game`, `reset-secret`, `import` and `restore` refuse to run while the game is open, so stop the server (and local terminals) first. `backup` and `check` work any time.
 
-**Nightly backup.** Run `backup` from cron on the machine that hosts the game, e.g. at 03:00:
+**Nightly backup.** The production server (`friendslop-serve`, see [`docs/deploy.md`](docs/deploy.md)) backs itself up every night at 03:00. It can also copy each backup off the machine to an S3-compatible bucket. When you run the development server or local mode instead, run `backup` from cron, e.g. at 03:00:
 
 ```
 0 3 * * * cd /path/to/game && /path/to/uv run friendslop-admin backup --keep 14 >> backups/backup.log 2>&1
 ```
 
-Each backup is checked right after it's written. Copying the `backups/` folder off the machine is part of Phase 5 (deployment).
+Each backup is checked right after it's written. By default backups go to `backups/` next to the database (or `$FRIENDSLOP_BACKUP_DIR`).
 
 **Restoring a backup:**
 1. Stop the server and any terminal playing in local mode.
@@ -222,6 +222,10 @@ Each backup is checked right after it's written. Copying the `backups/` folder o
 4. Start the server again. The game continues from the backup, and actions after the backup are lost. The replaced database stays next to it until you delete it.
 
 **Schema changes.** The schema is defined by numbered SQL files in `friendslop/migrations/` (`0001_initial.sql`, …). On start-up, the files a database hasn't had yet are applied in order, and `PRAGMA user_version` records the last one. To change the schema, add the next numbered file; never edit one that has been released. A database from a newer version of the game is refused rather than misread.
+
+## Deploying
+
+See [`docs/deploy.md`](docs/deploy.md). The game runs on Fly.io (or any Docker host) with HTTPS, JSON logs, health checks, nightly off-machine backups and optional Sentry error reports. The files involved are [`Dockerfile`](Dockerfile), [`fly.toml`](fly.toml) and [`deploy/`](deploy/).
 
 ## Code layout
 
@@ -245,6 +249,10 @@ Everything is in the `friendslop` package:
 | `api.py` | the API's request and response shapes (pydantic models) |
 | `openapi.py` | the OpenAPI 3.1 spec served at `/v1/openapi.json`, built from `api.py` |
 | `ratelimit.py` | the token-bucket rate limiter |
+| `config.py` | production settings from environment variables, and JSON logging |
+| `serve.py` | `friendslop-serve`: starts gunicorn, or waits in maintenance mode |
+| `wsgi.py`, `gunicorn_conf.py` | the production app (from the settings) and gunicorn's configuration |
+| `backups.py` | the nightly backup thread and the upload to an S3-compatible bucket |
 | `client.py` | HTTP client for `server.py` (standard library only) and the saved login |
 | `tui.py` | the curses terminal UI; draws from views, local or over HTTP |
 | `cli.py` | the `friendslop` command: login, logout, online and local play (also `python -m friendslop`) |

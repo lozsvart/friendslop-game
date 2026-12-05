@@ -1,0 +1,46 @@
+# Fly.io configuration for the Friendslop server. See docs/deploy.md for the
+# first-time setup (app, volume, secrets, creating the game).
+app = "friendslop"            # change to your app's name (fly apps create <name>)
+primary_region = "ams"        # a region near the players: fly platform regions
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  FRIENDSLOP_PROXIES = "1"    # Fly's proxy sits in front: trust its X-Forwarded-For
+  FRIENDSLOP_TIMEZONE = "Europe/Budapest"
+  FRIENDSLOP_LOG_FORMAT = "json"
+  FRIENDSLOP_BACKUP_AT = "03:00"
+  PORT = "8080"
+
+# The game's database lives on this volume (fly volumes create friendslop_data).
+[mounts]
+  source = "friendslop_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true          # Fly terminates TLS; plain HTTP is redirected
+  auto_stop_machines = "off"  # one machine, always on: it holds the game and runs the nightly backup
+  auto_start_machines = true
+  min_machines_running = 1
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+# One machine with one volume: stop the old one before starting the new one, so
+# only one process ever has the game open.
+[deploy]
+  strategy = "immediate"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

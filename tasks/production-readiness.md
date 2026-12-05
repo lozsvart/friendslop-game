@@ -22,7 +22,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | 2. Persistence (SQLite) | **Done** (2026-12-05) |
 | 3. Identity and access | **Done** (2026-12-05) |
 | 4. API for real use | **Done** (2026-12-05), except the endpoints for features that don't exist yet: steal/guard/build (wait for Phase 1.3–1.4) and team chat/markers (left out for now) |
-| 5. Deployment and operations | not started |
+| 5. Deployment and operations | **Done** (2026-12-05), ready to deploy to Fly.io; not deployed yet (needs a Fly account) |
 | 6. Player experience and docs | not started |
 | 7. Playtest and harden | not started |
 
@@ -46,10 +46,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 ### B. Platform and operations
 - **Identity and auth:** ~~no login; anyone can move anyone; a terminal controls a whole team; team views open to all~~. Done in Phase 3: per-player secrets and tokens, per-team access, admin-only actions. Brute-force protection on `/auth` comes with rate limiting (Phase 4); HTTPS with Phase 5.
 - **Persistence:** ~~JSON save with no backups; events lost on restart; SQLite still to come~~. Done in Phase 2: SQLite with migrations, a persistent event log, backups and restore. Off-machine backup copies are part of Phase 5.
-- **Serving:**
-  - Flask's development server with no HTTPS.
-  - The single in-memory owner can't run under several worker processes.
-  - No health check, no config via environment variables.
+- **Serving:** ~~development server, no HTTPS, no health check, no environment config~~. Done in Phases 4 and 5: gunicorn (one worker, several threads), HTTPS on Fly.io, `/healthz`, settings from environment variables.
 - **Game lifecycle:**
   - No way to create a game, invite players, start, end or archive it.
   - Only one game per server; no admin tools to fix a stuck game.
@@ -61,7 +58,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - ~~Python 3.9 is past end of life.~~ Done in Phase 0: Python 3.12.
   - ~~No `pyproject.toml` or locked dependencies.~~ Done in Phase 0.
   - ~~No CI, linter, type checks or coverage.~~ Done in Phase 0.
-  - No structured logging, metrics or error reporting.
+  - ~~No structured logging or error reporting.~~ Done in Phase 5: JSON logs and optional Sentry. Still no metrics (request counts and latencies are only in the logs).
 - **Docs:** no player guide (how to join or what to do each day), no API reference, no operations runbook.
 
 ## Phases
@@ -183,12 +180,33 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - `/healthz` needs no login. It returns the app version, schema version and game version, and answers 503 if the database check fails.
   - Every response has an `X-Friendslop-Version` header. The game's state version is already in the bodies (`version`).
 
-### Phase 5: Deployment and operations
-- **Production server:** gunicorn with **one worker and several threads**, because the service lock is per process. Alternatively, rely on SQLite transactions and allow more workers.
-- **HTTPS:** behind Caddy, with automatic TLS.
-- **Packaging:** a Dockerfile (or a systemd unit), with config from the environment: DB path, admin token, game timezone, log level.
-- **Hosting:** one small VM or a Fly.io / Render instance with a persistent volume. That's enough for 8 players.
-- **Monitoring:** structured JSON logs, error reporting (e.g. Sentry), an uptime check on `/healthz`, and backups copied off the machine.
+### Phase 5: Deployment and operations: **done** (2026-12-05), not deployed yet
+Target chosen: **Fly.io** (one machine with one volume). The guide is `docs/deploy.md`.
+
+- [x] **Production server:** gunicorn with **one worker and several threads**, because the service lock is per process. Alternatively, rely on SQLite transactions and allow more workers.
+  - `friendslop-serve` runs gunicorn (gthread, 1 worker, 8 threads) with `friendslop.wsgi:create_app_from_env()`, and releases the game cleanly on SIGTERM.
+  - It doesn't start the server when there's no game, or when `FRIENDSLOP_MAINTENANCE=1` is set. It stays up idle instead, so admin commands can run over `fly ssh`: those need the game closed.
+- [x] **HTTPS:** behind Caddy, with automatic TLS.
+  - On Fly.io, Fly's proxy terminates TLS (`force_https`), so Caddy isn't needed.
+  - `FRIENDSLOP_PROXIES=1` trusts exactly one proxy's `X-Forwarded-For`/`-Proto` (werkzeug `ProxyFix`), which gives the login rate limit and the logs the real client address. This settles the Phase 4 note.
+  - `docs/deploy.md` also says how to run the image behind Caddy or nginx elsewhere.
+- [x] **Packaging:** a Dockerfile (or a systemd unit), with config from the environment: DB path, admin token, game timezone, log level.
+  - `Dockerfile`: a multi-stage build that installs the locked dependencies with uv and runs as a non-root user (uid 10001), with the game on the `/data` volume.
+  - `deploy/entrypoint.sh` gives `/data` to that user on every start (Fly volumes and `fly ssh` admin commands are root-owned).
+  - Settings come from the environment (`friendslop/config.py`): `FRIENDSLOP_DB`, `FRIENDSLOP_ADMIN_SECRET` (an extra admin secret, for Fly secrets), `FRIENDSLOP_TIMEZONE` (the daily reset now follows it), the log level and format, proxies, maintenance and backups.
+  - New `deploy` extra: gunicorn, sentry-sdk, boto3. The image is also built in CI.
+- [x] **Hosting:** one small VM or a Fly.io / Render instance with a persistent volume. That's enough for 8 players.
+  - `fly.toml`: shared-cpu-1x with 256 MB, a `friendslop_data` volume, always on (it holds the game and runs the nightly backup).
+  - Deploys use `strategy = "immediate"`, so only one machine ever has the game open.
+  - The first-time setup, maintenance mode, deploys and restores are written up in `docs/deploy.md`.
+- [x] **Monitoring:** structured JSON logs, error reporting (e.g. Sentry), an uptime check on `/healthz`, and backups copied off the machine.
+  - Logs are JSON lines, with one `friendslop.requests` line per request (method, path, status, duration, client, player). Tokens and secrets are never logged, and `/healthz` isn't logged.
+  - Sentry reports errors when `SENTRY_DSN` is set, without personal data.
+  - Fly checks `/healthz` every 30 s. An external uptime monitor is a setup step in the guide.
+  - Nightly backups run at `FRIENDSLOP_BACKUP_AT` in-process (Fly has no cron), keep 7, and upload to an S3-compatible bucket (`fly storage create`, i.e. Tigris) when one is configured. Fly's own daily volume snapshots come on top.
+- **Checked locally:** gunicorn via `friendslop-serve` (JSON logs, the proxy address, graceful stop).
+  - The Docker image under Podman: maintenance mode, `create-game` as root, start as non-root with ownership fixed, login and moves, a manual backup while running, the scheduled nightly backup firing, a graceful stop, and the data surviving a restart.
+- **Not checked (needs accounts):** a real `fly deploy`, a real upload to a bucket (tested with a mocked S3 client only), and Sentry receiving events.
 
 ### Phase 6: Player experience and docs
 - **Player guide:** how to join, the daily routine, the rules summary and the keys.

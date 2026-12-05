@@ -30,3 +30,20 @@ jobs:
         run: |
           uv run coverage run -m unittest -v
           uv run coverage report
+
+  image:
+    # The production image (Dockerfile) still builds and starts.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: docker build -t friendslop:ci .
+
+      - name: Start in maintenance mode and run an admin command
+        run: |
+          docker run -d --name fs -e FRIENDSLOP_MAINTENANCE=1 friendslop:ci
+          sleep 3
+          printf 'name,team\nalice,a\nerin,b\n' | docker exec -i fs sh -c 'cat > /data/players.csv'
+          docker exec fs friendslop-admin create-game --players /data/players.csv > /dev/null
+          docker rm -f fs

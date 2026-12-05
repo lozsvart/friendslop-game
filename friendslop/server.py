@@ -15,15 +15,17 @@ import argparse
 import functools
 import logging
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from flask import Flask, g, jsonify, request
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import api
-from .admin import DB_FILE, legacy_hint
+from .admin import default_db, legacy_hint
 from .auth import Forbidden, NotAuthenticated, digest
 from .db import SchemaTooNew
 from .game import UnknownPlayer
@@ -36,6 +38,7 @@ from .views import UnknownTeam, check_team
 ADMIN_COMMANDS = {"turn"}  # ':' commands only the admin may run
 VERSION_HEADER = "X-Friendslop-Version"
 log = logging.getLogger("friendslop.server")
+request_log = logging.getLogger("friendslop.requests")
 
 _HTTP_CODES = {
     400: "bad_request",
@@ -65,12 +68,21 @@ class InvalidRequest(Exception):
         self.details = details
 
 
-def create_app(service, limits=None):
+def create_app(service, limits=None, proxies=0):
+    """The Flask app over a GameService.
+
+    proxies is how many reverse proxies stand in front (1 on Fly.io): their
+    X-Forwarded-For and X-Forwarded-Proto headers are trusted, so rate limits and
+    logs see the real client address. Never set it higher than the real count, or
+    clients could fake their address.
+    """
     limits = limits or Limits()
     clock_kwargs = {"clock": limits.clock} if limits.clock else {}
     limiter = RateLimiter(limits.burst, limits.per_second, **clock_kwargs)
     login_limiter = RateLimiter(limits.login_burst, limits.login_per_second, **clock_kwargs)
     app = Flask(__name__)
+    if proxies:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxies, x_proto=proxies)  # type: ignore[method-assign]
     app.json.sort_keys = False
 
     # --- helpers -------------------------------------------------------------
@@ -137,6 +149,10 @@ def create_app(service, limits=None):
     # --- around every request --------------------------------------------------
 
     @app.before_request
+    def start_timer():
+        g.started = time.perf_counter()
+
+    @app.before_request
     def rate_limit():
         if request.path in ("/healthz", "/v1/openapi.json"):
             return None
@@ -159,6 +175,31 @@ def create_app(service, limits=None):
     @app.after_request
     def version_header(response):
         response.headers[VERSION_HEADER] = APP_VERSION
+        return response
+
+    @app.after_request
+    def log_request(response):
+        """One structured line per request. Never logs tokens, secrets or bodies."""
+        if request.path != "/healthz":  # health checks every few seconds would drown the log
+            identity = g.get("identity")
+            request_log.info(
+                "%s %s %s",
+                request.method,
+                request.path,
+                response.status_code,
+                extra={
+                    "method": request.method,
+                    "path": request.path,
+                    "status": response.status_code,
+                    "duration_ms": round(
+                        (time.perf_counter() - g.get("started", time.perf_counter())) * 1000, 1
+                    ),
+                    "client": request.remote_addr,
+                    "player": "admin"
+                    if identity and identity.admin
+                    else (identity.player if identity else None),
+                },
+            )
         return response
 
     # --- errors ----------------------------------------------------------------
@@ -305,7 +346,9 @@ def main(argv=None):
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--db", default=str(DB_FILE), help="game database (default: friendslop.db)")
+    parser.add_argument(
+        "--db", default=str(default_db()), help="game database (default: $FRIENDSLOP_DB or friendslop.db)"
+    )
     parser.add_argument("--no-ap", action="store_true", help="every action is free")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

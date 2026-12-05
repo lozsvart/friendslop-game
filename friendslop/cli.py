@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 from . import tui
-from .admin import DB_FILE, legacy_hint
+from .admin import default_db, legacy_hint
 from .client import AuthFailed, BackendUnavailable, HttpBackend, forget_login, load_login, save_login
 from .db import SchemaTooNew
 from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
@@ -90,7 +90,7 @@ def play_online(saved):
 
 
 def play_local(args):
-    db = args.db or str(DB_FILE)
+    db = args.db or str(default_db())
     hint = legacy_hint(db)
     if hint and not args.new:
         sys.exit(hint + "\nOr start a new game with --new.")
