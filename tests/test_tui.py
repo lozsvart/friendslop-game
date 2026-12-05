@@ -120,6 +120,88 @@ class SessionTest(SessionTestCase):
         self.assertIn("restarted", self.session.message)
 
 
+class VimKeysTest(SessionTestCase):
+    def press(self, keys):
+        for ch in keys:
+            self.session.press(ch)
+
+    def test_every_vim_key_moves_in_its_direction(self):
+        expected = {"h": (4, 5), "j": (5, 6), "k": (5, 4), "l": (6, 5),
+                    "y": (4, 4), "u": (6, 4), "b": (4, 6), "n": (6, 6)}
+        for key, pos in expected.items():
+            self.service.game.players["alice"] = (5, 5)
+            self.session.press(key)
+            self.assertEqual(self.alice(), pos, key)
+
+    def test_old_wasd_keys_do_nothing(self):
+        for key in "wasdqezc":
+            self.assertFalse(self.session.press(key), key)
+        self.assertEqual(self.alice(), (0, 0))
+        self.assertEqual(self.service.version, 0)
+
+    def test_single_move_message(self):
+        self.press("l")
+        self.assertEqual(self.session.message, "alice moved to (1, 0) (-1 AP, 19 left).")
+
+    def test_count_moves_in_one_backend_call(self):
+        calls = []
+        real_move = self.service.move
+        self.service.move = lambda player, steps: calls.append(steps) or real_move(player, steps)
+        self.press("5l")
+        self.assertEqual(calls, [["e"] * 5])
+        self.assertEqual(self.alice(), (5, 0))
+        self.assertEqual(self.session.message, "alice moved to (5, 0) (-1 AP, 15 left). [5 steps]")
+
+    def test_count_shows_while_typing(self):
+        self.press("1")
+        self.assertEqual(self.session.message, "1")
+        self.press("2")
+        self.assertEqual(self.session.message, "12")
+
+    def test_count_stops_at_an_obstacle(self):
+        self.press("9l")  # chasm at (7,0)
+        self.assertEqual(self.alice(), (6, 0))
+        self.assertEqual(self.session.message,
+                         "alice moved to (6, 0) (-1 AP, 14 left). [6/9 steps] "
+                         "alice can't move: chasm at (7,0).")
+
+    def test_multi_digit_count_is_capped(self):
+        self.press("12")
+        self.assertEqual(self.session.count, "12")
+        self.press("345")
+        self.assertEqual(self.session.count, "99")
+
+    def test_zero_does_not_start_a_count(self):
+        self.assertFalse(self.session.press("0"))
+        self.press("10")
+        self.assertEqual(self.session.count, "10")
+
+    def test_esc_clears_a_pending_count(self):
+        self.press("5\x1bl")
+        self.assertEqual(self.alice(), (1, 0))
+        self.assertEqual(self.session.message, "alice moved to (1, 0) (-1 AP, 19 left).")
+
+    def test_switching_character_drops_the_count(self):
+        self.press("5")
+        self.session.switch(1)
+        self.press("l")
+        self.assertEqual(self.session.view["players"][1]["x"], 1)  # bob moved one step
+
+    def test_quit_commands(self):
+        for line in ("q", "q!", "wq", "x", "quit", " q "):
+            self.assertTrue(tui.is_quit(line), line)
+        for line in ("pick", "qq", "", "throw q"):
+            self.assertFalse(tui.is_quit(line), line)
+
+    def test_multi_step_message_keeps_deliveries_on_the_way(self):
+        result = {"messages": ["alice moved to (0, 0). The rope is delivered to base A! X.",
+                               "alice moved to (1, 0).", "alice moved to (2, 0)."],
+                  "stopped": None}
+        self.assertEqual(tui.action_message(result, 3),
+                         "alice moved to (0, 0). The rope is delivered to base A! X. "
+                         "alice moved to (2, 0). [3 steps]")
+
+
 class FakeScreen:
     """Just enough of a curses window to run tui.draw and tui.read_command headless."""
 

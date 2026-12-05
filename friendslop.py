@@ -10,12 +10,15 @@ Without --server the terminal runs the game itself (local mode). With --server
 the server owns the game and the terminal is one of its clients: changes made
 through the REST API or other terminals show up within a fraction of a second.
 
-Keys:
-    w a s d     move up / left / down / right
-    q e z c     move diagonally (up-left, up-right, down-left, down-right)
-    Tab         switch character
+Keys (vim style):
+    h j k l     move left / down / up / right               y k u
+    y u b n     move up-left / up-right / down-left /       h . l
+                down-right                                  b j n
+    5l          a count repeats a move; it stops at the first step that isn't allowed
+    Tab         switch character (Shift+Tab: back)
     :           enter a command (Enter runs it, Esc cancels)
-    Esc         save and quit (the game is also saved after every action)
+    Esc         clear a half-typed count
+    :q          quit (also :q!, :wq, :x); the game is saved after every action
 
 Commands:
     :pick           pick up the item on the character's tile (one item at a time)

@@ -17,13 +17,20 @@ from views import UNSEEN
 TEAM = "a"
 POLL_MS = 300
 
-# Movement keys -> rules.DIRECTIONS names.
+# Vim / roguelike movement keys -> rules.DIRECTIONS names.
+#   y k u
+#   h + l
+#   b j n
 KEYS = {
-    "w": "n", "a": "w", "s": "s", "d": "e",
-    "q": "nw", "e": "ne", "z": "sw", "c": "se",
+    "h": "w", "j": "s", "k": "n", "l": "e",
+    "y": "nw", "u": "ne", "b": "sw", "n": "se",
 }
+MAX_COUNT = 99
+QUIT_COMMANDS = {"q", "q!", "wq", "x", "quit"}
 TAB = 9
 ESC = 27
+CTRL_C = 3
+HELP = "hjkl move  yubn diagonal  5l repeat  Tab switch  : command  :q quit"
 
 # colour pair ids
 C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE = range(1, 10)
@@ -42,13 +49,35 @@ class Session:
         self.active = self.names[0]
         self.message = f"{self.active}'s turn. Explore!"
         self.online = True
+        self.count = ""  # digits typed before a movement key, e.g. "5" for 5l
+
+    def press(self, ch):
+        """Handle a normal-mode key: a count digit, a movement key or Esc.
+
+        Returns False for keys it doesn't handle (the caller deals with those).
+        """
+        if ch.isdigit() and (self.count or ch != "0"):
+            self.count = str(min(int(self.count + ch), MAX_COUNT))
+            self.message = self.count
+            return True
+        if ch in KEYS:
+            steps = int(self.count or 1)
+            self.count = ""
+            self.move(KEYS[ch], steps)
+            return True
+        if ch == "\x1b":  # Esc: forget a half-typed count, clear the message line
+            self.count = ""
+            self.message = ""
+            return True
+        return False
 
     def switch(self, step):
+        self.count = ""
         self.active = self.names[(self.names.index(self.active) + step) % len(self.names)]
         self.message = f"Switched to {self.active}."
 
-    def move(self, direction):
-        self._act(lambda: self.backend.move(self.active, [direction]))
+    def move(self, direction, steps=1):
+        self._act(lambda: self.backend.move(self.active, [direction] * steps), steps)
 
     def command(self, line):
         self._act(lambda: self.backend.command(self.active, line))
@@ -77,14 +106,14 @@ class Session:
         self._reload()
         return True
 
-    def _act(self, call):
+    def _act(self, call, steps=None):
         try:
             result = call()
         except BackendUnavailable as e:
             self.online = False
             self.message = f"Server unreachable: {e}"
             return
-        self.message = action_message(result)
+        self.message = action_message(result, steps)
         self._reload()
 
     def _reload(self):
@@ -94,13 +123,20 @@ class Session:
             self.online = False
 
 
-def action_message(result):
-    """The message line for a backend action result."""
+def action_message(result, steps=None):
+    """The message line for a backend action result.
+
+    For a move of several steps (a count like 5l), show the last step and how
+    many steps were taken, plus any delivery or item found on the way.
+    """
     if "messages" in result:  # a move
-        parts = list(result["messages"])
-        if result.get("stopped"):
-            parts.append(result["stopped"])
-        return " ".join(parts)
+        messages, stopped = list(result["messages"]), result.get("stopped")
+        if not steps or steps == 1:
+            return " ".join(messages + ([stopped] if stopped else []))
+        notable = [m for m in messages[:-1] if "delivered" in m or "There is a" in m]
+        done = len(messages)
+        tag = f"[{done} steps]" if done == steps else f"[{done}/{steps} steps]"
+        return " ".join(notable + messages[-1:] + [tag] + ([stopped] if stopped else []))
     if result.get("ok"):
         return result.get("message", "")
     return result.get("error", "")
@@ -187,22 +223,30 @@ def run(scr, session):
             redraw = session.poll()
             continue
         redraw = True
-        if key in (ESC, 3):  # Esc or Ctrl-C
+        if key == CTRL_C:
             return
         if key in (TAB, curses.KEY_BTAB):
             session.switch(-1 if key == curses.KEY_BTAB else 1)
             continue
         if key == curses.KEY_RESIZE:
             continue
-        ch = chr(key).lower() if 0 <= key < 256 else ""
+        ch = chr(key) if 0 <= key < 256 else ""
         if ch == ":":
+            session.count = ""
             line = read_command(scr, session)
             if line is None:
                 session.message = ""
+            elif is_quit(line):
+                return
             else:
                 session.command(line)
-        elif ch in KEYS:
-            session.move(KEYS[ch])
+        else:
+            session.press(ch)
+
+
+def is_quit(line):
+    """True for vim's quit commands (:q, :q!, :wq, :x, :quit). The game is saved already."""
+    return line.strip() in QUIT_COMMANDS
 
 
 def read_command(scr, session):
@@ -313,8 +357,7 @@ def draw(scr, session, prompt=None):
     else:
         scr.addstr(row, 0, session.message[: w - 1])
         curses.curs_set(0)
-    scr.addstr(row + 1, 0, "wasd move  qezc diagonal  Tab switch  : command  Esc quit",
-               curses.A_DIM)
+    scr.addstr(row + 1, 0, HELP, curses.A_DIM)
     scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
                curses.A_DIM)
     scr.addstr(row + 3, 0, status_line(view)[: w - 1])
