@@ -3,6 +3,7 @@
 
     python3 friendslop.py          # continue the saved game (or start one)
     python3 friendslop.py --new    # start over at base A
+    python3 friendslop.py --no-ap  # play without action points (nothing costs AP)
 
 Keys:
     w a s d     move up / left / down / right
@@ -17,17 +18,23 @@ Commands:
     :throw [who]    throw the carried item to a teammate (name or number) within
                     7 - weight king-moves; with two players, 'who' can be left out
     :throw base     throw the carried item onto base A, delivering it
+    :turn           end the day: every player gets +20 AP (up to the AP cap)
+
+Action points: each player starts with 20 AP. Moving costs the terrain cost of
+the tile you step onto (plains 1, forest/hills 2) plus the weight of the item
+you carry. Pick up costs 1, throw 2; dropping, catching and delivering are free.
+Unspent AP banks up to the cap (40, +5 per satchel delivered).
 
 Delivery: bring an item to base A (walk onto the base carrying it, catch it
 while standing there, or throw it onto the base). It is used up and gives the
 team its effect:
     rope -> cross rivers,  pickaxe -> cross rock walls,  bridge kit -> cross chasms
     vision lens -> +1 vision radius (stacks)
-    satchel -> +5 AP cap (recorded only: AP isn't tracked yet)
+    satchel -> +5 AP cap
     boots, toolkit -> no effect yet (the design doc doesn't define one)
 Relics can't be delivered yet.
 
-Not in this prototype: AP, relic delivery and winning, stealing, team B.
+Not in this prototype: relic delivery and winning, stealing, outposts, team B.
 """
 
 import argparse
@@ -52,7 +59,11 @@ TERRAIN_NAMES = {".": "plains", "f": "forest", "h": "hills", "A": "base A", "B":
 # Items that can be delivered to base, and the obstacle each one unlocks for the team.
 DELIVERY_UNLOCKS = {"rope": "~", "pickaxe": "#", "bridge kit": ":"}
 NOT_DELIVERABLE = {"relic"}  # relic delivery (the win condition) isn't in yet
-AP_CAP, SATCHEL_AP_BONUS = 40, 5  # shown only; AP isn't tracked yet
+
+# Action points (design doc: "AP cost table (initial)")
+AP_PER_DAY, AP_CAP, SATCHEL_AP_BONUS = 20, 40, 5
+TERRAIN_COST = {"f": 2, "h": 2}  # everything else (plains, bases, crossed obstacles) costs 1
+PICK_COST, DROP_COST, THROW_COST = 1, 0, 2
 ITEM_SYMBOLS = set("rpbR*")
 ITEM_KINDS = {"r": "rope", "p": "pickaxe", "b": "bridge kit", "R": "relic", "*": "item"}
 
@@ -163,8 +174,9 @@ def describe(game, pos):
 class Game:
     """Everything that is saved between sessions, plus the static map."""
 
-    def __init__(self, grid, map_items, new=False):
+    def __init__(self, grid, map_items, new=False, ap_enabled=True):
         self.grid = grid
+        self.ap_enabled = ap_enabled  # a setting for this run, not saved
         if new or not STATE_FILE.exists():
             self.players = {p: BASE_A for p in PLAYERS}
             self.seen = set()
@@ -174,6 +186,8 @@ class Game:
             self.carrying = {p: None for p in PLAYERS}  # player -> item or None
             self.delivered = []    # names of items delivered to base A
             self.unlocked = set()  # obstacle symbols the team can cross
+            self.ap = {p: AP_PER_DAY for p in PLAYERS}
+            self.day = 1
             return
         raw = json.loads(STATE_FILE.read_text())
         self.players = {p: tuple(xy) for p, xy in raw["players"].items()}
@@ -196,6 +210,9 @@ class Game:
             self.carrying[p] = held
         self.delivered = raw.get("delivered", [])
         self.unlocked = set(raw.get("unlocked", []))
+        saved_ap = raw.get("ap", {})  # saves from before AP existed start everyone at 20
+        self.ap = {p: saved_ap.get(p, AP_PER_DAY) for p in self.players}
+        self.day = raw.get("day", 1)
 
     def save(self):
         STATE_FILE.write_text(json.dumps({
@@ -205,7 +222,24 @@ class Game:
             "carrying": self.carrying,
             "delivered": self.delivered,
             "unlocked": sorted(self.unlocked),
+            "ap": self.ap,
+            "day": self.day,
         }))
+
+    def spend(self, player, cost, action):
+        """Take cost AP from player. Returns an error message if they can't afford it."""
+        if not self.ap_enabled or cost == 0:
+            return None
+        if self.ap[player] < cost:
+            return f"{player} needs {cost} AP to {action} but has {self.ap[player]}."
+        self.ap[player] -= cost
+        return None
+
+    def ap_note(self, player, cost):
+        """' (-3 AP, 12 left)' after an action, or '' when AP is off or free."""
+        if not self.ap_enabled or cost == 0:
+            return ""
+        return f" (-{cost} AP, {self.ap[player]} left)"
 
     @property
     def vision_radius(self):
@@ -233,7 +267,7 @@ class Game:
             self.reveal_around_players()
             return text + f"Vision radius is now {self.vision_radius}."
         if name == "satchel":
-            return text + f"AP cap is now {self.ap_cap} (AP isn't tracked yet)."
+            return text + f"AP cap is now {self.ap_cap}."
         return text + "It has no effect yet."
 
     def deliver_if_home(self, player):
@@ -245,6 +279,33 @@ class Game:
         return self.deliver(held)
 
 
+def move_cost(game, player, pos):
+    """AP to step onto pos: terrain cost plus the weight of the carried item."""
+    held = game.carrying.get(player)
+    return TERRAIN_COST.get(game.grid[pos[1]][pos[0]], 1) + (held["weight"] if held else 0)
+
+
+def move(game, player, delta):
+    """Move player one step. Returns the message to show."""
+    pos, reason = try_step(game.grid, game.players[player], delta, game.unlocked)
+    if reason:
+        return f"{player} can't move: {reason}."
+    cost = move_cost(game, player, pos)
+    error = game.spend(player, cost, f"move to {pos}")
+    if error:
+        return error
+    game.players[player] = pos
+    reveal(game.seen, pos, game.vision_radius)
+    message = f"{player} moved to {pos}{game.ap_note(player, cost)}."
+    if pos in game.items:
+        message += f" There is a {game.items[pos]['name']} here (:pick)."
+    delivered = game.deliver_if_home(player)
+    if delivered:
+        message += " " + delivered
+    game.save()
+    return message
+
+
 # --- commands (typed after ':') --------------------------------------------
 
 def cmd_pick(game, player, args):
@@ -254,10 +315,13 @@ def cmd_pick(game, player, args):
         return f"{player}: there is nothing to pick up here."
     if held:
         return f"{player} is already carrying a {held['name']}. One item at a time."
+    error = game.spend(player, PICK_COST, "pick up")
+    if error:
+        return error
     item = game.items.pop(pos)
     game.carrying[player] = item
     game.save()
-    return f"{player} picked up the {item['name']}."
+    return f"{player} picked up the {item['name']}{game.ap_note(player, PICK_COST)}."
 
 
 def cmd_drop(game, player, args):
@@ -267,10 +331,13 @@ def cmd_drop(game, player, args):
         return f"{player} isn't carrying anything."
     if pos in game.items:
         return f"There is already a {game.items[pos]['name']} here. Only one item per tile."
+    error = game.spend(player, DROP_COST, "drop")
+    if error:
+        return error
     game.items[pos] = held
     game.carrying[player] = None
     game.save()
-    return f"{player} dropped the {held['name']} at {pos}."
+    return f"{player} dropped the {held['name']} at {pos}{game.ap_note(player, DROP_COST)}."
 
 
 def find_teammate(game, player, args):
@@ -299,8 +366,12 @@ def throw_to_base(game, player, held):
     if dist > reach:
         return (f"Base A is {dist} tiles away; a {held['name']} (weight {held['weight']}) "
                 f"only flies {reach}.")
+    error = game.spend(player, THROW_COST, "throw")
+    if error:
+        return error
     game.carrying[player] = None
-    message = f"{player} threw the {held['name']} {dist} tile{'' if dist == 1 else 's'} onto base A. " + game.deliver(held)
+    message = (f"{player} threw the {held['name']} {dist} tile{'' if dist == 1 else 's'} onto "
+               f"base A{game.ap_note(player, THROW_COST)}. " + game.deliver(held))
     game.save()
     return message
 
@@ -321,9 +392,13 @@ def cmd_throw(game, player, args):
                 f"only flies {reach}.")
     if game.carrying.get(target):
         return f"The throw fails: {target} is already carrying a {game.carrying[target]['name']}."
+    error = game.spend(player, THROW_COST, "throw")
+    if error:
+        return error
     game.carrying[target] = held
     game.carrying[player] = None
-    message = f"{player} threw the {held['name']} {dist} tile{'' if dist == 1 else 's'} to {target}, who caught it."
+    message = (f"{player} threw the {held['name']} {dist} tile{'' if dist == 1 else 's'} to "
+               f"{target}, who caught it{game.ap_note(player, THROW_COST)}.")
     delivered = game.deliver_if_home(target)  # catcher standing on the base
     if delivered:
         message += " " + delivered
@@ -331,7 +406,20 @@ def cmd_throw(game, player, args):
     return message
 
 
-COMMANDS = {"pick": cmd_pick, "drop": cmd_drop, "throw": cmd_throw}
+def cmd_turn(game, player, args):
+    """Simulate the daily reset: every player gets AP_PER_DAY more, up to the cap."""
+    game.day += 1
+    if not game.ap_enabled:
+        game.save()
+        return f"Day {game.day} begins. (AP is switched off.)"
+    for p in game.ap:
+        game.ap[p] = min(game.ap_cap, game.ap[p] + AP_PER_DAY)
+    game.save()
+    summary = ", ".join(f"{p} {ap}" for p, ap in game.ap.items())
+    return f"Day {game.day} begins. AP: {summary} (cap {game.ap_cap})."
+
+
+COMMANDS = {"pick": cmd_pick, "drop": cmd_drop, "throw": cmd_throw, "turn": cmd_turn}
 
 
 def run_command(game, player, line):
@@ -427,7 +515,9 @@ def draw(scr, game, active, message, prompt=None):
         attr = curses.A_BOLD if name == active else 0
         item = game.carrying.get(name)
         held = f"{item['name']} (w{item['weight']})" if item else "-"
-        line = f"{marker} {i + 1} {name:6s} {str(pos):9s} carrying: {held:12s} {describe(game, pos)}"
+        ap = f"AP {game.ap[name]:2d}  " if game.ap_enabled else ""
+        line = (f"{marker} {i + 1} {name:6s} {str(pos):9s} {ap}"
+                f"carrying: {held:12s} {describe(game, pos)}")
         scr.addstr(row + i, 0, line[: w - 1], attr)
     row += len(names) + 1
     if prompt is not None:
@@ -440,13 +530,14 @@ def draw(scr, game, active, message, prompt=None):
                curses.A_DIM)
     scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
                curses.A_DIM)
+    ap = f"AP cap {game.ap_cap}" if game.ap_enabled else "AP off"
+    line = f"Day {game.day}  {ap}  Vision {game.vision_radius}"
     if game.delivered:
         counts = Counter(game.delivered)
         delivered = ", ".join(n if c == 1 else f"{c}x {n}" for n, c in counts.items())
         crossable = ", ".join(OBSTACLES[o] + "s" for o in sorted(game.unlocked)) or "-"
-        line = (f"Delivered: {delivered}.  Can cross: {crossable}.  "
-                f"Vision {game.vision_radius}  AP cap {game.ap_cap}")
-        scr.addstr(row + 3, 0, line[: w - 1])
+        line += f"  Delivered: {delivered}.  Can cross: {crossable}."
+    scr.addstr(row + 3, 0, line[: w - 1])
     if prompt is not None:
         scr.move(row, min(len(prompt) + 1, w - 1))
     scr.refresh()
@@ -494,28 +585,18 @@ def run(scr, game):
             line = read_command(scr, game, active)
             message = "" if line is None else run_command(game, active, line)
         elif ch in KEYS:
-            pos, reason = try_step(game.grid, game.players[active], KEYS[ch], game.unlocked)
-            if reason:
-                message = f"{active} can't move: {reason}."
-            else:
-                game.players[active] = pos
-                reveal(game.seen, pos, game.vision_radius)
-                message = f"{active} moved to {pos}."
-                if pos in game.items:
-                    message += f" There is a {game.items[pos]['name']} here (:pick)."
-                delivered = game.deliver_if_home(active)
-                if delivered:
-                    message += " " + delivered
-                game.save()
+            message = move(game, active, KEYS[ch])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Friendslop movement prototype.")
     parser.add_argument("--new", action="store_true", help="start a new game at base A")
+    parser.add_argument("--no-ap", action="store_true",
+                        help="turn off action points: every action is free")
     args = parser.parse_args(argv)
 
     grid, map_items = load_map()
-    game = Game(grid, map_items, new=args.new)
+    game = Game(grid, map_items, new=args.new, ap_enabled=not args.no_ap)
     game.save()
     if hasattr(curses, "set_escdelay"):
         curses.set_escdelay(25)
