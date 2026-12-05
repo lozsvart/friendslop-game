@@ -1,0 +1,62 @@
+; Friendslop map: example-1 (see sample-map.md for the design notes)
+; 25x25, point-symmetric: (x,y) mirrors to (24-x, 24-y). x goes right, y goes down.
+
+[terrain]
+; .  plains (1 AP)   f forest, h hills (2 AP)   A, B bases
+; ~  river (rope)    # rock wall (pickaxe)       : chasm (bridge kit)
+A......:.....:..~........
+......f:f....:..~........
+......f:f....:..~........
+.......:.....:..~........
+..ffff..:::::.ff~~#######
+..ffff........ff..#......
+..ffff...fff......#......
+::::.....fff..#...#......
+....:...#fff......#f.....
+...h:h...#.hh.....#ff....
+...h:h.....hh.....#######
+....:........hhhhh.......
+::::...hhhhhhhhhhh...::::
+.......hhhhh........:....
+#######.....hh.....h:h...
+....ff#.....hh.#...h:h...
+.....f#......fff#...:....
+......#...#..fff.....::::
+......#......fff...ffff..
+......#..ff........ffff..
+#######~~ff.:::::..ffff..
+........~..:.....:.......
+........~..:....f:f......
+........~..:....f:f......
+........~..:.....:......B
+
+[items]
+; x  y   name   (names: rope, pickaxe, bridge kit, relic, satchel, vision lens, boots, toolkit)
+; Team A's half
+10 1   relic
+20 1   pickaxe
+3  2   rope
+18 2   boots
+6  5   satchel
+1  9   relic
+9  10  vision lens
+4  16  toolkit
+2  17  bridge kit
+3  18  relic
+; Centre (contested)
+13 10  vision lens
+10 11  satchel
+12 12  relic
+14 13  satchel
+11 14  vision lens
+; Team B's half (mirror of team A's)
+21 6   relic
+22 7   bridge kit
+20 8   toolkit
+15 14  vision lens
+23 15  relic
+18 19  satchel
+6  22  boots
+21 22  rope
+4  23  pickaxe
+14 23  relic

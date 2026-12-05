@@ -40,13 +40,12 @@ Not in this prototype: stealing, outposts, team B, the 14-day deadline.
 import argparse
 import curses
 import json
-import re
 import sys
 from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MAP_FILE = HERE / "sample-map.md"
+MAP_FILE = HERE / "sample-map.txt"
 STATE_FILE = HERE / "friendslop-state.json"
 
 SIZE = 25
@@ -64,32 +63,20 @@ RELICS_TO_WIN = 4  # first team to deliver 4 of the 7 relics wins
 AP_PER_DAY, AP_CAP, SATCHEL_AP_BONUS = 20, 40, 5
 TERRAIN_COST = {"f": 2, "h": 2}  # everything else (plains, bases, crossed obstacles) costs 1
 PICK_COST, DROP_COST, THROW_COST = 1, 0, 2
-ITEM_SYMBOLS = set("rpbR*")
-ITEM_KINDS = {"r": "rope", "p": "pickaxe", "b": "bridge kit", "R": "relic", "*": "item"}
-
-# Named '*' items from sample-map.md (team A's half; team B's are mirrored below).
-_NAMED_ITEMS = {
-    (6, 5): "satchel", (9, 10): "vision lens", (18, 2): "boots", (4, 16): "toolkit",
-    (10, 11): "satchel", (14, 13): "satchel", (11, 14): "vision lens", (13, 10): "vision lens",
+# Every kind of item a map can place: name -> (map symbol, weight).
+# Weights of the keys and relics come from the design doc; it doesn't give the
+# others yet, so they weigh 1.
+ITEM_TYPES = {
+    "rope": ("r", 1), "pickaxe": ("p", 2), "bridge kit": ("b", 2), "relic": ("R", 3),
+    "satchel": ("*", 1), "vision lens": ("*", 1), "boots": ("*", 1), "toolkit": ("*", 1),
 }
-NAMED_ITEMS = {**_NAMED_ITEMS,
-               **{(SIZE - 1 - x, SIZE - 1 - y): n for (x, y), n in _NAMED_ITEMS.items()}}
-
-
-def item_name(pos, sym):
-    return NAMED_ITEMS.get(pos) if sym == "*" and pos in NAMED_ITEMS else ITEM_KINDS[sym]
-
-
-# Weights from the design doc; the doc doesn't give the other items' weights yet.
-ITEM_WEIGHTS = {"rope": 1, "pickaxe": 2, "bridge kit": 2, "relic": 3}
-DEFAULT_WEIGHT = 1
 MAX_THROW = 7
 
 
-def make_item(pos, sym):
+def make_item(name):
     """An item is a small dict so it can move between tiles and players."""
-    name = item_name(pos, sym)
-    return {"sym": sym, "name": name, "weight": ITEM_WEIGHTS.get(name, DEFAULT_WEIGHT)}
+    sym, weight = ITEM_TYPES[name]
+    return {"sym": sym, "name": name, "weight": weight}
 
 
 def throw_range(item):
@@ -110,24 +97,69 @@ ESC = 27
 
 # --- map and rules -------------------------------------------------------
 
-def load_map(path=MAP_FILE):
-    """Return (grid, items) from the map code block.
+TERRAIN_SYMBOLS = set(TERRAIN_NAMES) | set(OBSTACLES)
 
-    grid is 25 strings of terrain; item tiles become plains, since the map
-    file doesn't say what lies underneath. items maps (x, y) to an item symbol.
+
+def load_map(path=MAP_FILE):
+    """Return (grid, items) from a map file.
+
+    The file has two sections. Lines starting with ';' are comments ('#' is a
+    rock wall, so it can't start a comment) and blank lines are ignored.
+
+        [terrain]
+        25 lines of 25 terrain symbols, one per row, y going down
+        [items]
+        x y name        one item per line, e.g. "10 1 relic" or "2 17 bridge kit"
+
+    grid is 25 strings of terrain. items maps (x, y) to an item name.
     """
-    block = path.read_text(encoding="utf-8").split("```")[1]
-    rows = []
-    for line in block.splitlines():
-        m = re.match(r"^\s*(\d+)  (\S{%d})\s*$" % SIZE, line)
-        if m:
-            rows.append(m.group(2))
-    if len(rows) != SIZE:
-        sys.exit(f"Could not read a {SIZE}x{SIZE} map from {path} (got {len(rows)} rows).")
-    items = {(x, y): ch for y, row in enumerate(rows) for x, ch in enumerate(row)
-             if ch in ITEM_SYMBOLS}
-    grid = ["".join("." if ch in ITEM_SYMBOLS else ch for ch in row) for row in rows]
-    return grid, items
+    sections = {}
+    current = None
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = line.strip()
+        if not text or text.startswith(";"):
+            continue
+        if text.startswith("[") and text.endswith("]"):
+            current = text[1:-1].strip().lower()
+            if current not in ("terrain", "items"):
+                sys.exit(f"{path.name}:{n}: unknown section [{current}]; use [terrain] and [items].")
+            sections.setdefault(current, [])
+        elif current is None:
+            sys.exit(f"{path.name}:{n}: expected a [terrain] or [items] section first.")
+        else:
+            sections[current].append((n, text))
+    return _parse_terrain(path, sections.get("terrain", [])), _parse_items(path, sections.get("items", []))
+
+
+def _parse_terrain(path, lines):
+    if len(lines) != SIZE:
+        sys.exit(f"{path.name}: [terrain] needs {SIZE} rows, found {len(lines)}.")
+    for y, (n, row) in enumerate(lines):
+        if len(row) != SIZE:
+            sys.exit(f"{path.name}:{n}: row {y} has {len(row)} tiles, expected {SIZE}.")
+        bad = set(row) - TERRAIN_SYMBOLS
+        if bad:
+            sys.exit(f"{path.name}:{n}: row {y} has unknown terrain {' '.join(sorted(bad))}. "
+                     f"Items go in the [items] section.")
+    return [row for _, row in lines]
+
+
+def _parse_items(path, lines):
+    items = {}
+    for n, text in lines:
+        parts = text.split(maxsplit=2)
+        if len(parts) < 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            sys.exit(f"{path.name}:{n}: expected 'x y name', got '{text}'.")
+        pos = (int(parts[0]), int(parts[1]))
+        name = " ".join(parts[2].split()).lower()
+        if not (0 <= pos[0] < SIZE and 0 <= pos[1] < SIZE):
+            sys.exit(f"{path.name}:{n}: {pos} is off the {SIZE}x{SIZE} map.")
+        if name not in ITEM_TYPES:
+            sys.exit(f"{path.name}:{n}: unknown item '{name}'. Known: {', '.join(ITEM_TYPES)}.")
+        if pos in items:
+            sys.exit(f"{path.name}:{n}: there is already a {items[pos]} at {pos}; one item per tile.")
+        items[pos] = name
+    return items
 
 
 def blocked(grid, x, y, unlocked=()):
@@ -182,7 +214,7 @@ class Game:
             self.seen = set()
             reveal(self.seen, BASE_A)
             # (x, y) -> item lying on the map; one item per tile
-            self.items = {pos: make_item(pos, s) for pos, s in map_items.items()}
+            self.items = {pos: make_item(name) for pos, name in map_items.items()}
             self.carrying = {p: None for p in PLAYERS}  # player -> item or None
             self.delivered = []    # names of items delivered to base A
             self.unlocked = set()  # obstacle symbols the team can cross
@@ -193,21 +225,20 @@ class Game:
         self.players = {p: tuple(xy) for p, xy in raw["players"].items()}
         self.seen = {tuple(xy) for xy in raw["seen"]}
         if "items" not in raw:  # save from before items existed: all items in place
-            raw["items"] = [[x, y, s] for (x, y), s in map_items.items()]
+            raw["items"] = [{"x": x, "y": y, "name": n} for (x, y), n in map_items.items()]
         self.items = {}
         for entry in raw["items"]:
-            if isinstance(entry, list):  # older save: [x, y, symbol]
-                x, y, s = entry
-                self.items[(x, y)] = make_item((x, y), s)
-            else:
-                self.items[(entry["x"], entry["y"])] = {k: entry[k] for k in ("sym", "name", "weight")}
+            if isinstance(entry, list):  # older save: [x, y, symbol]; take the name from the map
+                entry = {"x": entry[0], "y": entry[1], "name": map_items.get(tuple(entry[:2]))}
+                if entry["name"] is None:
+                    continue
+            self.items[(entry["x"], entry["y"])] = make_item(entry["name"])
         self.carrying = {}
         for p in self.players:
             held = raw.get("carrying", {}).get(p)
-            if isinstance(held, str):  # older save stored only the name
-                sym = next((s for s, n in ITEM_KINDS.items() if n == held), "*")
-                held = {"sym": sym, "name": held, "weight": ITEM_WEIGHTS.get(held, DEFAULT_WEIGHT)}
-            self.carrying[p] = held
+            if isinstance(held, dict):
+                held = held["name"]
+            self.carrying[p] = make_item(held) if held else None
         self.delivered = raw.get("delivered", [])
         self.unlocked = set(raw.get("unlocked", []))
         saved_ap = raw.get("ap", {})  # saves from before AP existed start everyone at 20
