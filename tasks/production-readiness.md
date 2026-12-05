@@ -21,7 +21,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | 1. Complete the core game | **In progress**: points 1 (teams) and 2 (daily AP) done (2026-12-05) |
 | 2. Persistence (SQLite) | **Done** (2026-12-05) |
 | 3. Identity and access | **Done** (2026-12-05) |
-| 4. API for real use | not started |
+| 4. API for real use | **Done** (2026-12-05), except the endpoints for features that don't exist yet: steal/guard/build (wait for Phase 1.3–1.4) and team chat/markers (left out for now) |
 | 5. Deployment and operations | not started |
 | 6. Player experience and docs | not started |
 | 7. Playtest and harden | not started |
@@ -39,7 +39,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | Deadline ~14 days, tie-break on total items | — (only the 4-relic win) |
 | Bonuses such as −1 item weight / outpost discount; boots and toolkit effects | boots/toolkit do nothing; non-key weights guessed as 1 |
 | Seeded, mirrored map generation | one hand-made `sample-map.txt` |
-| Events feed, scoreboard, team chat and markers | events stored in SQLite (Phase 2); no scoreboard, chat or markers |
+| Events feed, scoreboard, team chat and markers | events stored in SQLite (Phase 2) and paged (Phase 4); scoreboard done (Phase 4); no chat or markers |
 | Vision radius (open question) | 2, plus lenses |
 | Several items per tile? | one item per tile (prototype simplification) |
 
@@ -53,9 +53,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 - **Game lifecycle:**
   - No way to create a game, invite players, start, end or archive it.
   - Only one game per server; no admin tools to fix a stuck game.
-- **API quality:**
-  - No versioning (`/v1`) and no OpenAPI spec (build-order step 8).
-  - No rate limiting, and no pagination for events.
+- **API quality:** ~~no versioning, no OpenAPI spec, no rate limiting, no event paging~~. Done in Phase 4.
 - **Client:**
   - The terminal client can't log in, pick its player or team, or remember a server and token.
   - It isn't installable as a package.
@@ -159,16 +157,31 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - If the token stops working, the terminal says so and how to log in again.
   - Local mode (`--local`, or any local option) stays for single-machine play without login.
 
-### Phase 4: API for real use
-- **Versioning:** a `/v1` prefix. Keep a consistent error shape and add request validation (e.g. pydantic or marshmallow).
-- **OpenAPI spec:** generated or hand-written and served at `/v1/openapi.json`; this replaces the API section of the README.
-- **New endpoints:**
-  - `GET /v1/me`, `GET /v1/scoreboard`.
-  - `POST /v1/steal`, `/guard`, `/build`.
-  - Team chat and markers.
-  - `GET /v1/events` with cursor pagination, per team.
-- **Rate limiting:** per token (e.g. `flask-limiter`).
-- **Health and version:** `GET /healthz`, plus a game version in responses.
+### Phase 4: API for real use: **done** (2026-12-05), except the endpoints for features that don't exist yet
+- [x] **Versioning:** a `/v1` prefix. Keep a consistent error shape and add request validation (e.g. pydantic or marshmallow).
+  - Every endpoint is under `/v1`; the old unprefixed paths are gone. `/healthz` stays unversioned.
+  - Every error is `{"ok": false, "error", "code"}`. The codes are bad_request, unauthorized, forbidden, not_found, method_not_allowed, refused, rate_limited and internal_error.
+  - Refusals add a machine-readable `reason` (e.g. `not_enough_ap`).
+  - Validation errors add `details` listing each field and its problem.
+  - Unexpected errors become a JSON 500 that never shows internals (the details go to the server log).
+  - Validation uses pydantic (`friendslop/api.py`) and rejects unknown fields. Moves are capped at 99 steps and command lines at 200 characters.
+- [x] **OpenAPI spec:** generated or hand-written and served at `/v1/openapi.json`; this replaces the API section of the README.
+  - The spec is OpenAPI 3.1, built in `friendslop/openapi.py` from the pydantic models.
+  - The tests validate it with `openapi-spec-validator`, check that every route is documented, and check real responses against its schemas.
+  - The README's endpoint table is replaced by a short summary and a pointer to the spec.
+- [ ] **New endpoints:**
+  - [x] `GET /v1/me`, `GET /v1/scoreboard`. The scoreboard shows relics and items delivered per team, plus the winner; any logged-in player can see it.
+  - [ ] `POST /v1/steal`, `/guard`, `/build`: **not done**. The game rules don't exist yet (Phase 1.3–1.4); add the endpoints with them.
+  - [ ] Team chat and markers: **not done** (deliberately left out of Phase 4). They need new tables, endpoints and terminal display.
+  - [x] `GET /v1/events` with cursor pagination, per team. `?since=N&limit=M` (up to 500) answers with `more` and `next_since`. Players always get their own team's events.
+- [x] **Rate limiting:** per token (e.g. `flask-limiter`).
+  - It's an in-memory token bucket (`friendslop/ratelimit.py`, no new dependency), keyed by token.
+  - Defaults: bursts of 60, refilled at 10 per second. `POST /v1/auth` is limited per client address (5 tries, then one every 10 s) against secret guessing.
+  - 429 responses carry `Retry-After`. The terminal skips a poll when limited rather than showing an error.
+  - **Phase 5 note:** behind a reverse proxy, every client has the proxy's address. The login limit then needs the real client address (e.g. werkzeug's `ProxyFix`, trusting only the proxy).
+- [x] **Health and version:** `GET /healthz`, plus a game version in responses.
+  - `/healthz` needs no login. It returns the app version, schema version and game version, and answers 503 if the database check fails.
+  - Every response has an `X-Friendslop-Version` header. The game's state version is already in the bodies (`version`).
 
 ### Phase 5: Deployment and operations
 - **Production server:** gunicorn with **one worker and several threads**, because the service lock is per process. Alternatively, rely on SQLite transactions and allow more workers.

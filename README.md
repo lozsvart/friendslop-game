@@ -95,7 +95,7 @@ b j n
 
 ## REST API
 
-The server needs Flask (the `server` extra, installed by `uv sync --all-extras`); the terminal game doesn't.
+The server needs Flask and pydantic (the `server` extra, installed by `uv sync --all-extras`); the terminal game doesn't.
 
 ```
 uv run friendslop-admin create-game --players players.csv    # once: prints everyone's login secret
@@ -104,37 +104,43 @@ uv run friendslop-server [--host 127.0.0.1] [--port 8000] [--db PATH] [--no-ap]
 
 The server owns the game: it keeps it in memory, saves after every change, and terminals connect to it as clients (`friendslop login …`). The server doesn't create games; `friendslop-admin create-game` does (see [Running a game](#running-a-game)).
 
-**Logging in.** `POST /auth` with `{"secret": "ps_…"}` answers `{"token": "tk_…", "player": …, "team": …}`. Every other endpoint needs `Authorization: Bearer <token>`. The admin secret (`as_…`) works directly as a bearer token.
+**The reference is the OpenAPI spec**, served by the running server at **`/v1/openapi.json`** (OpenAPI 3.1). It describes every endpoint with its parameters, request bodies, responses and errors. Paste it into any OpenAPI viewer, or generate a client from it. The tests check real responses against it, so it stays accurate. In short:
+- **Unversioned:** `GET /healthz` (no login: app version, schema version, game version).
+- **Logging in:** `POST /v1/auth` (`{"secret": "ps_…"}` gives a token) and `GET /v1/me`.
+- **Reading the game:** `GET /v1/scoreboard`, `GET /v1/teams/{team}/map`, and `GET /v1/events?since=N&limit=M`, which is paged: follow `next_since` while `more` is true.
+- **Acting:** `POST /v1/players/{name}/move|pick|drop|throw|command`, and `POST /v1/turn` (admin only).
 
-**Permissions:**
-- A player acts only as themselves (otherwise 403).
-- A player sees only their own team's map and events (otherwise 403).
-- Starting a new day (`POST /turn`, `:turn`) is admin-only.
-- The admin can do everything.
+**Logging in and permissions:**
+- Every `/v1` endpoint except `/v1/auth` needs `Authorization: Bearer <token>`. The admin secret (`as_…`) works directly as a bearer token.
+- A player acts only as themselves and sees only their own team's map and events.
+- Starting a new day is admin-only. The admin can do everything.
 
-All endpoints use JSON. Missing or invalid tokens answer 401, refused actions 409 with `{"ok": false, "error": ...}`, unknown players and teams 404, and malformed requests 400.
+**Errors** are JSON: `{"ok": false, "error": "<words>", "code": "<code>"}`.
 
-| Endpoint | Body | Purpose |
+| Status | `code` | Notes |
 |---|---|---|
-| `POST /auth` | `{"secret": "ps_…"}` | log in; no token needed |
-| `GET /me` | | who the token belongs to: `{"player", "team", "admin"}` |
-| `GET /teams/<team>/map` | | the team's view (`a` or `b`): `?` marks unseen tiles; enemies are listed only on seen tiles |
-| `GET /events?since=N&team=T` | | changes after version N, for clients to follow along; players always get their own team's (`team` is for the admin) |
-| `POST /players/<name>/move` | `{"steps": ["ne", "e"]}` | move; stops at the first refused step |
-| `POST /players/<name>/pick` | | pick up |
-| `POST /players/<name>/drop` | | drop |
-| `POST /players/<name>/throw` | `{"target": "bob" \| "2" \| "base"}` | throw |
-| `POST /players/<name>/command` | `{"line": "throw base"}` | same syntax as the `:` line |
-| `POST /turn` | | start the next day now (admin only) |
+| 400 | `bad_request` | `details` lists each problem, e.g. `{"field": "steps.1", "problem": "Input should be 'n', …"}` |
+| 401 | `unauthorized` | no valid token |
+| 403 | `forbidden` | not allowed for this player |
+| 404 | `not_found` | unknown player, team or path |
+| 405 | `method_not_allowed` | |
+| 409 | `refused` | the game refused the action; `reason` says why (e.g. `not_enough_ap`, `blocked`, `out_of_range`) |
+| 429 | `rate_limited` | see the `Retry-After` header |
+| 500 | `internal_error` | details are logged on the server, never sent |
 
-Directions are `n ne e se s sw w nw`. An optional `X-Client` header names the caller in events (default `api`).
+**Rate limits:**
+- Each token gets bursts of 60 requests, refilled at 10 per second. A terminal polls about 3 times a second, well inside that.
+- `POST /v1/auth` allows 5 tries per client address, then one every 10 seconds, so guessing secrets is pointless.
+
+Every response carries an `X-Friendslop-Version` header with the app version. An optional `X-Client` header names the caller in events (default `api`).
 
 ```
-TOKEN=$(curl -s -X POST localhost:8000/auth -H 'Content-Type: application/json' \
+TOKEN=$(curl -s -X POST localhost:8000/v1/auth -H 'Content-Type: application/json' \
         -d '{"secret": "ps_…"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-curl -s localhost:8000/teams/a/map -H "Authorization: Bearer $TOKEN"
-curl -X POST localhost:8000/players/bob/move -H "Authorization: Bearer $TOKEN" \
+curl -s localhost:8000/v1/teams/a/map -H "Authorization: Bearer $TOKEN"
+curl -X POST localhost:8000/v1/players/bob/move -H "Authorization: Bearer $TOKEN" \
      -H 'Content-Type: application/json' -d '{"steps": ["se", "se"]}'
+curl -s localhost:8000/v1/openapi.json > friendslop-openapi.json
 ```
 
 The server only listens on localhost unless `--host` says otherwise. It speaks plain HTTP, so tokens travel unencrypted: put it behind HTTPS (Phase 5) before opening it to a network.
@@ -235,7 +241,10 @@ Everything is in the `friendslop` package:
 | `commands.py` | parsing `:` commands |
 | `views.py` | read-only views of the game for one team |
 | `service.py` | the single owner of a running game: locking, storing each change, the event log |
-| `server.py` | REST API over `service.py` (Flask) |
+| `server.py` | REST API over `service.py` (Flask): routes, auth checks, errors, rate limits |
+| `api.py` | the API's request and response shapes (pydantic models) |
+| `openapi.py` | the OpenAPI 3.1 spec served at `/v1/openapi.json`, built from `api.py` |
+| `ratelimit.py` | the token-bucket rate limiter |
 | `client.py` | HTTP client for `server.py` (standard library only) and the saved login |
 | `tui.py` | the curses terminal UI; draws from views, local or over HTTP |
 | `cli.py` | the `friendslop` command: login, logout, online and local play (also `python -m friendslop`) |

@@ -11,7 +11,7 @@ While no key is pressed, it polls for events so changes made by other clients
 
 import curses
 
-from .client import AuthFailed, BackendUnavailable
+from .client import AuthFailed, BackendUnavailable, RateLimited
 from .rules import ITEM_TYPES, OBSTACLES, TERRAIN_NAMES
 from .views import UNSEEN
 
@@ -37,6 +37,7 @@ QUIT_COMMANDS = {"q", "q!", "wq", "x", "quit"}
 TAB = 9
 ESC = 27
 CTRL_C = 3
+SLOW_DOWN = "The server asked to slow down; try again in a moment."
 LOGIN_LOST = (
     "Your login no longer works (the admin may have reset it). Log in again: friendslop login URL SECRET"
 )
@@ -118,6 +119,8 @@ class Session:
             changed = self.message != LOGIN_LOST
             self.message = LOGIN_LOST
             return changed
+        except RateLimited:
+            return False  # just skip this poll; the next one comes soon
         except BackendUnavailable:
             if self.online:
                 self.online = False
@@ -143,6 +146,9 @@ class Session:
             result = call()
         except AuthFailed:
             self.message = LOGIN_LOST
+            return
+        except RateLimited:
+            self.message = SLOW_DOWN
             return
         except BackendUnavailable as e:
             self.online = False

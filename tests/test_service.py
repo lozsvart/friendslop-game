@@ -110,7 +110,10 @@ class CommandTest(ServiceTestCase):
 
     def test_refusal_is_an_error_without_event(self):
         result = self.service.drop("alice")
-        self.assertEqual(result, {"ok": False, "error": "alice isn't carrying anything.", "version": 0})
+        self.assertEqual(
+            result,
+            {"ok": False, "error": "alice isn't carrying anything.", "reason": "not_carrying", "version": 0},
+        )
         self.assertEqual(self.service.events()["events"], [])
 
     def test_bad_command(self):
@@ -177,6 +180,53 @@ class EventTest(ServiceTestCase):
             first = self.service.store.events(0, limit=db.MAX_EVENTS_PER_READ)
         self.assertEqual([e["version"] for e in first], [1, 2, 3])
         self.assertEqual([e["version"] for e in self.service.events(3)["events"]], [4, 5])
+
+
+class ApiDataTest(ServiceTestCase):
+    def test_refusal_reasons(self):
+        self.assertEqual(self.service.command("alice", "dance")["reason"], "bad_command")
+        self.service.game.ap["alice"] = 0
+        result = self.service.move("alice", ["se"])
+        self.assertEqual((result["reason"], result["ok"]), ("not_enough_ap", False))
+        self.assertIsNone(self.service.move("bob", ["se"])["reason"])
+
+    def test_event_pages(self):
+        for _ in range(5):
+            self.service.end_day()
+        first = self.service.events(0, limit=2)
+        self.assertEqual(
+            ([e["version"] for e in first["events"]], first["more"], first["next_since"]), ([1, 2], True, 2)
+        )
+        last = self.service.events(4, limit=2)
+        self.assertEqual(
+            ([e["version"] for e in last["events"]], last["more"], last["next_since"]), ([5], False, None)
+        )
+        self.assertEqual(len(self.service.events(0, limit=10_000)["events"]), 5)  # capped, not an error
+
+    def test_scoreboard(self):
+        self.service.game.teams["b"].delivered += ["relic", "rope"]
+        board = self.service.scoreboard()
+        self.assertEqual((board["day"], board["winner"], board["relics_to_win"]), (1, None, 4))
+        self.assertEqual(
+            board["teams"],
+            [
+                {
+                    "team": "a",
+                    "players": ["alice", "bob", "carol", "dave"],
+                    "relics": 0,
+                    "items_delivered": 0,
+                },
+                {
+                    "team": "b",
+                    "players": ["erin", "frank", "grace", "heidi"],
+                    "relics": 1,
+                    "items_delivered": 2,
+                },
+            ],
+        )
+
+    def test_health(self):
+        self.assertEqual(self.service.health(), {"ok": True, "schema": 2, "version": 0})
 
 
 class TeamEventTest(ServiceTestCase):

@@ -12,6 +12,7 @@ Every method returns plain JSON-ready dicts:
 """
 
 import fcntl
+import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -19,9 +20,9 @@ from pathlib import Path
 
 from . import auth, text
 from .commands import CommandError, run_command
-from .db import GameStore
+from .db import MAX_EVENTS_PER_READ, GameStore, latest_version
 from .game import ActionRefused, Game, UnknownPlayer
-from .rules import DIRECTIONS
+from .rules import DIRECTIONS, RELICS_TO_WIN
 from .views import check_team, team_map
 
 
@@ -132,19 +133,57 @@ class GameService:
             data["ap_enabled"] = self.game.ap_enabled
             return data
 
-    def events(self, since=0, team=None):
-        """Events newer than version since, oldest first (at most db.MAX_EVENTS_PER_READ;
-        ask again from the last one for more). A since above the current version means
+    def events(self, since=0, team=None, limit=MAX_EVENTS_PER_READ):
+        """A page of events newer than version since, oldest first.
+
+        Returns {version, events, more, next_since}: when more is true, ask again with
+        since=next_since for the next page. A since above the current version means
         the client saw a different game; it should reload.
 
         With a team, only that team's events and game-wide ones (a new day) are
         returned, so a team can't follow the other team's moves.
         """
+        limit = max(1, min(limit, MAX_EVENTS_PER_READ))
         with self._lock:
             self._tick()
             if team is not None:
                 team = check_team(self.game, team)
-            return {"version": self.version, "events": self.store.events(since, team)}
+            events = self.store.events(since, team, limit + 1)
+            more = len(events) > limit
+            events = events[:limit]
+            return {
+                "version": self.version,
+                "events": events,
+                "more": more,
+                "next_since": events[-1]["version"] if more else None,
+            }
+
+    def scoreboard(self):
+        """Relics and items delivered per team: what decides the game (no positions)."""
+        with self._lock:
+            self._tick()
+            game = self.game
+            return {
+                "day": game.day,
+                "relics_to_win": RELICS_TO_WIN,
+                "winner": game.winner,
+                "teams": [
+                    {
+                        "team": team,
+                        "players": game.members(team),
+                        "relics": state.relics_delivered,
+                        "items_delivered": len(state.delivered),
+                    }
+                    for team, state in sorted(game.teams.items())
+                ],
+                "version": self.version,
+            }
+
+    def health(self):
+        """A cheap liveness check: the game is loaded and the database answers."""
+        with self._lock:
+            schema = self.store.conn.execute("PRAGMA user_version").fetchone()[0]
+            return {"ok": schema == latest_version(), "schema": schema, "version": self.version}
 
     # --- actions -----------------------------------------------------------
 
@@ -156,12 +195,12 @@ class GameService:
         with self._lock:
             self._tick()
             self._check_player(player)
-            messages, stopped = [], None
+            messages, stopped, reason = [], None, None
             for step in steps:
                 try:
                     result = self.game.move(player, step)
                 except ActionRefused as e:
-                    stopped = text.message(e)
+                    stopped, reason = text.message(e), refusal_reason(e)
                     break
                 messages.append(self._record(player, text.message(result), client))
             if messages:
@@ -171,6 +210,7 @@ class GameService:
                 "ok": stopped is None,
                 "messages": messages,
                 "stopped": stopped,
+                "reason": reason,
                 "position": {"x": x, "y": y},
                 "version": self.version,
             }
@@ -222,7 +262,7 @@ class GameService:
             result = action()
         except (ActionRefused, CommandError) as e:
             error = text.message(e) if isinstance(e, ActionRefused) else str(e)
-            return {"ok": False, "error": error, "version": self.version}
+            return {"ok": False, "error": error, "reason": refusal_reason(e), "version": self.version}
         if result is None:  # empty command line
             return {"ok": True, "message": "", "version": self.version}
         message = self._record(player, text.message(result), client)
@@ -256,6 +296,13 @@ class GameService:
             raise
         if stored:
             self.version = stored[-1]["version"]
+
+
+def refusal_reason(error):
+    """A machine-readable reason for a refusal: NotEnoughAp -> 'not_enough_ap'."""
+    if isinstance(error, CommandError):
+        return "bad_command"
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", type(error).__name__).lower()
 
 
 def lock_game(db_path):

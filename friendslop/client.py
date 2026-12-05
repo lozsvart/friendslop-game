@@ -19,6 +19,17 @@ class AuthFailed(Exception):
     """The server didn't accept the secret or token (HTTP 401)."""
 
 
+class RateLimited(BackendUnavailable):
+    """The server asked us to slow down (HTTP 429); retry_after is in seconds."""
+
+    def __init__(self, message, retry_after):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+API = "/v1"
+
+
 class HttpBackend:
     def __init__(self, url, token=None, client_id=None, timeout=3):
         self.url = url.rstrip("/")
@@ -28,25 +39,28 @@ class HttpBackend:
 
     def login(self, secret):
         """Trade a player secret for a token; the backend then uses it. Returns the server's answer."""
-        answer = self._call("POST", "/auth", {"secret": secret})
+        answer = self._call("POST", f"{API}/auth", {"secret": secret})
         self.token = answer["token"]
         return answer
 
     def me(self):
-        return self._call("GET", "/me")
+        return self._call("GET", f"{API}/me")
+
+    def scoreboard(self):
+        return self._call("GET", f"{API}/scoreboard")
 
     def view(self, team):
-        return self._call("GET", f"/teams/{parse.quote(team)}/map")
+        return self._call("GET", f"{API}/teams/{parse.quote(team)}/map")
 
     def events(self, since=0, team=None):
         query = {"since": since, **({"team": team} if team else {})}
-        return self._call("GET", f"/events?{parse.urlencode(query)}")
+        return self._call("GET", f"{API}/events?{parse.urlencode(query)}")
 
     def move(self, player, steps):
-        return self._call("POST", f"/players/{parse.quote(player)}/move", {"steps": steps})
+        return self._call("POST", f"{API}/players/{parse.quote(player)}/move", {"steps": steps})
 
     def command(self, player, line):
-        return self._call("POST", f"/players/{parse.quote(player)}/command", {"line": line})
+        return self._call("POST", f"{API}/players/{parse.quote(player)}/command", {"line": line})
 
     def _call(self, method, path, payload=None):
         data = None if payload is None else json.dumps(payload).encode()
@@ -64,6 +78,9 @@ class HttpBackend:
                 raise BackendUnavailable(f"server error {e.code}") from None
             if e.code == 401:
                 raise AuthFailed(body.get("error", "not logged in")) from None
+            if e.code == 429:
+                retry = int(e.headers.get("Retry-After") or 1)
+                raise RateLimited(body.get("error", "too many requests"), retry) from None
             return body
         except (error.URLError, OSError) as e:
             raise BackendUnavailable(f"can't reach {self.url}: {getattr(e, 'reason', e)}") from None

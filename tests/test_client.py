@@ -31,12 +31,14 @@ class HttpBackendTest(unittest.TestCase):
 
         from werkzeug.serving import make_server
 
-        from friendslop.server import create_app
+        from friendslop.server import Limits, create_app
 
         logging.getLogger("werkzeug").setLevel(logging.ERROR)  # no request log in test output
         cls.tmp = tempfile.TemporaryDirectory()
         cls.service, cls.secrets, cls.admin_secret = service_with_logins(Path(cls.tmp.name) / "game.db")
-        cls.http = make_server("127.0.0.1", 0, create_app(cls.service), threaded=True)
+        cls.http = make_server(
+            "127.0.0.1", 0, create_app(cls.service, Limits(burst=10_000, login_burst=10_000)), threaded=True
+        )
         cls.url = f"http://127.0.0.1:{cls.http.server_port}"
         cls.thread = threading.Thread(target=cls.http.serve_forever, daemon=True)
         cls.thread.start()

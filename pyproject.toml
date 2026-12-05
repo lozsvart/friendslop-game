@@ -8,7 +8,10 @@ dependencies = []
 
 [project.optional-dependencies]
 # The REST server; the terminal game and client need only the standard library.
-server = ["flask>=3.0,<4"]
+server = [
+    "flask>=3.0,<4",
+    "pydantic>=2.7,<3",
+]
 
 [project.scripts]
 friendslop = "friendslop.cli:main"
@@ -20,6 +23,7 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "coverage>=7.6",
+    "openapi-spec-validator>=0.7",
 ]
 
 [build-system]
@@ -55,6 +59,10 @@ files = [
     "friendslop/service.py",
     "friendslop/db.py",
     "friendslop/admin.py",
+    "friendslop/auth.py",
+    "friendslop/api.py",
+    "friendslop/openapi.py",
+    "friendslop/ratelimit.py",
 ]
 
 [tool.coverage.run]
