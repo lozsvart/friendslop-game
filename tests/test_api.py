@@ -105,6 +105,11 @@ class OpenApiTest(ApiTestCase):
         self.assertMatches("ActionResult", self.post("/v1/turn", who="admin").get_json())
         self.assertMatches("EventsPage", self.get("/v1/events?limit=1").get_json())
         self.assertMatches("Scoreboard", self.get("/v1/scoreboard").get_json())
+        news = self.get("/v1/news", "bob").get_json()
+        self.assertMatches("News", news)
+        self.assertMatches(
+            "NewsSeen", self.post("/v1/news/seen", {"version": news["version"]}, "bob").get_json()
+        )
         self.assertMatches("Health", self.client.get("/healthz").get_json())
         self.assertMatches("Error", self.client.get("/v1/me").get_json())
         self.assertMatches("Error", self.post("/v1/players/alice/move", {"steps": ["up"]}).get_json())
@@ -196,7 +201,11 @@ class NewEndpointTest(ApiTestCase):
 
     def test_health_needs_no_login(self):
         body = self.client.get("/healthz").get_json()
-        self.assertEqual((body["ok"], body["schema_version"], body["game_version"]), (True, 2, 0))
+        from friendslop.db import latest_version
+
+        self.assertEqual(
+            (body["ok"], body["schema_version"], body["game_version"]), (True, latest_version(), 0)
+        )
 
     def test_health_reports_a_broken_database(self):
         with mock.patch.object(self.service, "health", side_effect=RuntimeError("disk gone")):

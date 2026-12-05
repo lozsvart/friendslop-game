@@ -93,3 +93,36 @@ class PlayTest(CliTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissingExtrasTest(unittest.TestCase):
+    """Players install only the client; the server commands then explain what's missing."""
+
+    def run_without(self, module, entry):
+        import sys
+
+        from friendslop import entry as entries
+
+        hidden = {module: None, "friendslop.server": None, "friendslop.serve": None, "friendslop.wsgi": None}
+        with mock.patch.dict(sys.modules, hidden):
+            with self.assertRaises(SystemExit) as ctx:
+                getattr(entries, entry)()
+        return str(ctx.exception.code)
+
+    def test_server_without_flask(self):
+        message = self.run_without("flask", "server")
+        self.assertIn("friendslop-server needs more than the terminal client", message)
+        self.assertIn("pipx install 'friendslop[server]'", message)
+
+    def test_serve_without_gunicorn(self):
+        message = self.run_without("gunicorn", "serve")
+        self.assertIn(
+            "friendslop-serve needs more than the terminal client (gunicorn isn't installed)", message
+        )
+        self.assertIn("friendslop[server,deploy]", message)
+
+    def test_version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            cli.main(["--version"])
+        self.assertRegex(out.getvalue(), r"^friendslop \d+\.\d+\.\d+")

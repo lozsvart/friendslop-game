@@ -11,3 +11,4 @@ htmlcov/
 *.db.lock
 *.before-restore-*
 backups/
+dist/

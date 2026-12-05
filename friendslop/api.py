@@ -46,6 +46,10 @@ class CommandRequest(Request):
     line: str = Field(max_length=200, description="a ':' command line without the colon, e.g. 'throw base'")
 
 
+class NewsSeenRequest(Request):
+    version: int = Field(ge=0, description="the version read up to: the 'version' of GET /v1/news")
+
+
 class EventsQuery(Request):
     since: int = Field(default=0, ge=0, description="return events after this version")
     limit: int = Field(default=100, ge=1, le=MAX_EVENTS_PER_READ, description="page size")
@@ -137,6 +141,9 @@ class Event(BaseModel):
     player: str | None
     team: str | None = Field(description="null for game-wide events such as a new day")
     message: str
+    about: str | None = Field(
+        description="a player the event concerns besides the actor, e.g. who caught a throw"
+    )
 
 
 class EventsPage(BaseModel):
@@ -144,6 +151,22 @@ class EventsPage(BaseModel):
     events: list[Event]
     more: bool = Field(description="there are more events after this page")
     next_since: int | None = Field(description="when more is true: pass this as since for the next page")
+
+
+class News(BaseModel):
+    since: int = Field(description="the version the player had read up to")
+    version: int = Field(description="the current version: mark this as read once shown")
+    total: int = Field(description="how many events the player missed")
+    events: list[Event] = Field(
+        description="the newest of them (teammates' actions and new days), oldest first"
+    )
+    for_you: list[Event] = Field(description="events about the player, e.g. a throw they caught")
+
+
+class NewsSeen(BaseModel):
+    ok: bool
+    seen: int
+    version: int
 
 
 class ActionResult(BaseModel):

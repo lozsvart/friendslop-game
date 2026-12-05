@@ -258,7 +258,8 @@ class CommandLineTest(AdminTestCase):
     def test_check(self):
         admin.import_json(self.json, self.db, now=NOW)
         self.assertIn(
-            "ok (schema 2, day 8, 8 players, version 0)", self.run_main("check", "--db", str(self.db))
+            f"ok (schema {db.latest_version()}, day 8, 8 players, version 0)",
+            self.run_main("check", "--db", str(self.db)),
         )
         with self.assertRaises(SystemExit) as ctx:
             admin.main(["check", "--db", str(self.dir / "missing.db")])

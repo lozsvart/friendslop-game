@@ -145,6 +145,7 @@ class EventTest(ServiceTestCase):
                     "player": "alice",
                     "team": "a",
                     "message": "alice moved to (1, 1) (-1 AP, 19 left).",
+                    "about": None,
                 },
                 {
                     "version": 2,
@@ -153,6 +154,7 @@ class EventTest(ServiceTestCase):
                     "player": None,
                     "team": None,
                     "message": "Day 2 begins. Everyone gets +20 AP, up to their team's cap.",
+                    "about": None,
                 },
             ],
         )
@@ -226,7 +228,9 @@ class ApiDataTest(ServiceTestCase):
         )
 
     def test_health(self):
-        self.assertEqual(self.service.health(), {"ok": True, "schema": 2, "version": 0})
+        from friendslop.db import latest_version
+
+        self.assertEqual(self.service.health(), {"ok": True, "schema": latest_version(), "version": 0})
 
 
 class TeamEventTest(ServiceTestCase):

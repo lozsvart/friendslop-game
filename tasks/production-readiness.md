@@ -23,7 +23,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | 3. Identity and access | **Done** (2026-12-05) |
 | 4. API for real use | **Done** (2026-12-05), except the endpoints for features that don't exist yet: steal/guard/build (wait for Phase 1.3–1.4) and team chat/markers (left out for now) |
 | 5. Deployment and operations | **Done** (2026-12-05), ready to deploy to Fly.io; not deployed yet (needs a Fly account) |
-| 6. Player experience and docs | not started |
+| 6. Player experience and docs | **Done** (2026-12-05), except the optional read-only web map |
 | 7. Playtest and harden | not started |
 
 ## What is missing
@@ -51,15 +51,13 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - No way to create a game, invite players, start, end or archive it.
   - Only one game per server; no admin tools to fix a stuck game.
 - **API quality:** ~~no versioning, no OpenAPI spec, no rate limiting, no event paging~~. Done in Phase 4.
-- **Client:**
-  - The terminal client can't log in, pick its player or team, or remember a server and token.
-  - It isn't installable as a package.
+- **Client:** ~~can't log in or remember a login; not installable~~. Done in Phases 3 and 6: login, a saved login, and the client as a pipx-installable package with no server dependencies. Not on PyPI.
 - **Engineering:**
   - ~~Python 3.9 is past end of life.~~ Done in Phase 0: Python 3.12.
   - ~~No `pyproject.toml` or locked dependencies.~~ Done in Phase 0.
   - ~~No CI, linter, type checks or coverage.~~ Done in Phase 0.
   - ~~No structured logging or error reporting.~~ Done in Phase 5: JSON logs and optional Sentry. Still no metrics (request counts and latencies are only in the logs).
-- **Docs:** no player guide (how to join or what to do each day), no API reference, no operations runbook.
+- **Docs:** ~~no player guide, no API reference, no runbook~~. Done: `docs/playing.md` (Phase 6), the OpenAPI spec (Phase 4), `docs/operations.md` (Phase 6) and `docs/deploy.md` (Phase 5).
 
 ## Phases
 
@@ -208,11 +206,22 @@ Target chosen: **Fly.io** (one machine with one volume). The guide is `docs/depl
   - The Docker image under Podman: maintenance mode, `create-game` as root, start as non-root with ownership fixed, login and moves, a manual backup while running, the scheduled nightly backup firing, a graceful stop, and the data surviving a restart.
 - **Not checked (needs accounts):** a real `fly deploy`, a real upload to a bucket (tested with a mocked S3 client only), and Sentry receiving events.
 
-### Phase 6: Player experience and docs
-- **Player guide:** how to join, the daily routine, the rules summary and the keys.
-- **Install:** the terminal client installable with `pipx install friendslop`. Optionally a minimal read-only web map page.
-- **Notifications:** e.g. "your teammate threw you an item" shown on the next login (from events).
-- **Operations runbook:** start and stop, backup and restore, rotating a player's secret, ending a game early.
+### Phase 6: Player experience and docs: **done** (2026-12-05), except the optional web map
+- [x] **Player guide:** how to join, the daily routine, the rules summary and the keys. `docs/playing.md` also covers the screen, tips and common problems.
+- [x] **Install:** the terminal client installable with `pipx install friendslop`.
+  - `uv build` gives a wheel that players install with `pipx install friendslop-<version>-py3-none-any.whl` (or from a git URL).
+  - The plain package is the client only, without Flask. The map and migrations are included.
+  - `friendslop-server` and `friendslop-serve` explain which extra to install if it's missing. `friendslop --version` is new.
+  - Checked with a real pipx install into an empty environment: login, play and news work, and the server command shows its hint.
+  - **Not published to PyPI**, so `pipx install friendslop` by name doesn't work yet. Publishing is a one-off decision: package name, account, licence.
+- [ ] Optionally a minimal read-only web map page: **not done** (optional).
+- [x] **Notifications:** e.g. "your teammate threw you an item" shown on the next login (from events).
+  - Migration `0003_news.sql` adds `events.about` (the player an event concerns, e.g. who caught a throw) and `players.news_seen`.
+  - New endpoints: `GET /v1/news` (what the player missed: team events not their own, plus new days, with `for_you` for events about them) and `POST /v1/news/seen`. Both are documented in the OpenAPI spec.
+  - When the terminal starts logged in, it shows "While you were away (N updates, :news): …", with events about you first, then marks them read. `:news` shows the list over the map.
+- [x] **Operations runbook:** start and stop, backup and restore, rotating a player's secret, ending a game early.
+  - `docs/operations.md` also covers starting a game, maintenance mode, a quick-reference table and troubleshooting.
+  - "Ending a game early" is a procedure (settle the score by the design's rules, final backup, announce, stop), because a game-over state only comes with Phase 1.5.
 
 ### Phase 7: Playtest and harden
 - A private playtest with 8 people for a few days, then tune AP, throw range, steal cooldown and map size (the design doc's open tuning list).

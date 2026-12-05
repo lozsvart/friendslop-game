@@ -270,6 +270,22 @@ def create_app(service, limits=None, proxies=0):
         i = g.identity
         return jsonify({"player": i.player, "team": i.team, "admin": i.admin})
 
+    def player_only():
+        if not g.identity.player:
+            raise Forbidden("news is for players; the admin has none")
+        return g.identity.player
+
+    @app.get("/v1/news")
+    @authenticated
+    def get_news():
+        return jsonify(service.news(player_only()))
+
+    @app.post("/v1/news/seen")
+    @authenticated
+    def post_news_seen():
+        player = player_only()
+        return jsonify(service.mark_news_seen(player, body(api.NewsSeenRequest).version))
+
     @app.get("/v1/scoreboard")
     @authenticated
     def get_scoreboard():

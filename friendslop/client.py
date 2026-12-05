@@ -49,6 +49,13 @@ class HttpBackend:
     def scoreboard(self):
         return self._call("GET", f"{API}/scoreboard")
 
+    def news(self, player):
+        """What the logged-in player missed (player is for the same signature as GameService)."""
+        return self._call("GET", f"{API}/news")
+
+    def mark_news_seen(self, player, version):
+        return self._call("POST", f"{API}/news/seen", {"version": version})
+
     def view(self, team):
         return self._call("GET", f"{API}/teams/{parse.quote(team)}/map")
 

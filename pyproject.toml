@@ -4,6 +4,12 @@ version = "0.1.0"
 description = "A two-team, asynchronous exploration game for coworkers"
 readme = "README.md"
 requires-python = ">=3.12"
+keywords = ["game", "terminal", "multiplayer", "roguelike"]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Environment :: Console :: Curses",
+    "Topic :: Games/Entertainment",
+]
 dependencies = []
 
 [project.optional-dependencies]
@@ -22,9 +28,9 @@ deploy = [
 
 [project.scripts]
 friendslop = "friendslop.cli:main"
-friendslop-server = "friendslop.server:main"
+friendslop-server = "friendslop.entry:server"
 friendslop-admin = "friendslop.admin:main"
-friendslop-serve = "friendslop.serve:main"
+friendslop-serve = "friendslop.entry:serve"
 
 [dependency-groups]
 dev = [

@@ -33,6 +33,7 @@ def main(argv=None):
         description="Friendslop terminal game. Log in with `friendslop login URL SECRET`, then run "
         "`friendslop` to play; or play a local game on this machine with --local.",
     )
+    parser.add_argument("--version", action="version", version=f"friendslop {version()}")
     parser.add_argument("--local", action="store_true", help="play a local game (no server, no login)")
     parser.add_argument("--team", choices=["a", "b"], help="local mode: the team to play (default: a)")
     parser.add_argument("--new", action="store_true", help="local mode: start a new game")
@@ -47,6 +48,15 @@ def main(argv=None):
     if args.local or local_options or not saved:
         return play_local(args)
     return play_online(saved)
+
+
+def version():
+    from importlib import metadata
+
+    try:
+        return metadata.version("friendslop")
+    except metadata.PackageNotFoundError:
+        return "unknown"
 
 
 def login(argv):

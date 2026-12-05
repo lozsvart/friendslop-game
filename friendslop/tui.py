@@ -34,6 +34,7 @@ KEYS = {
 }
 MAX_COUNT = 99
 QUIT_COMMANDS = {"q", "q!", "wq", "x", "quit"}
+NEWS_COMMANDS = {"news", "n"}
 TAB = 9
 ESC = 27
 CTRL_C = 3
@@ -41,7 +42,7 @@ SLOW_DOWN = "The server asked to slow down; try again in a moment."
 LOGIN_LOST = (
     "Your login no longer works (the admin may have reset it). Log in again: friendslop login URL SECRET"
 )
-HELP = "hjkl move  yubn diagonal  5l repeat  Tab switch  : command  :q quit"
+HELP = "hjkl move  yubn diagonal  5l repeat  Tab switch  : command  :news  :q quit"
 
 # colour pair ids
 C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE, C_ENEMY = range(1, 11)
@@ -69,6 +70,32 @@ class Session:
             self.message = f"Team {team.upper()}: {self.active}'s turn. Explore!"
         self.online = True
         self.count = ""  # digits typed before a movement key, e.g. "5" for 5l
+        self.news = []  # lines of "while you were away" news, shown by :news
+        self.overlay = None  # lines shown over the map until a key is pressed
+        if me:
+            self._catch_up()
+
+    def _catch_up(self):
+        """Fetch what the player missed, summarise it in the message line, keep the full list
+        for :news, and mark it as read."""
+        try:
+            news = self.backend.news(self.me)
+        except (AuthFailed, BackendUnavailable):
+            return  # news is a nicety: the game itself still works
+        if "events" not in news:  # e.g. an error answer
+            return
+        self.news = news_lines(news)
+        summary = news_summary(news, self.me)
+        if summary:
+            self.message = summary
+        if news["version"] > news["since"]:
+            try:
+                self.backend.mark_news_seen(self.me, news["version"])
+            except (AuthFailed, BackendUnavailable):
+                pass
+
+    def show_news(self):
+        self.overlay = self.news or ["No news: nothing happened while you were away."]
 
     @property
     def actor(self):
@@ -277,6 +304,9 @@ def run(scr, session):
         redraw = True
         if key == CTRL_C:
             return
+        if session.overlay is not None:  # any key closes the news
+            session.overlay = None
+            continue
         if key in (TAB, curses.KEY_BTAB):
             session.switch(-1 if key == curses.KEY_BTAB else 1)
             continue
@@ -290,10 +320,45 @@ def run(scr, session):
                 session.message = ""
             elif is_quit(line):
                 return
+            elif is_news(line):
+                session.show_news()
             else:
                 session.command(line)
         else:
             session.press(ch)
+
+
+def news_summary(news, me):
+    """One line about what the player missed; None if nothing. The count and the :news hint
+    come first, because the message line cuts long text off at the screen's edge."""
+    count = news["total"]
+    if not count:
+        return None
+    head = f"While you were away ({count} update{'s' if count != 1 else ''}, :news)"
+    if news["for_you"]:
+        return f"{head}: {news['for_you'][-1]['message']}"
+    latest = news["events"][-1]["message"] if news["events"] else ""
+    return f"{head}. Latest: {latest}"
+
+
+def news_lines(news):
+    """The :news list: events about you (marked *), then the rest, oldest first."""
+    if not news["total"]:
+        return []
+    about = {e["version"] for e in news["for_you"]}
+    lines = [f"While you were away ({news['total']} update{'s' if news['total'] != 1 else ''}):", ""]
+    hidden = news["total"] - len(news["events"])
+    if hidden > 0:
+        lines.append(f"  ... {hidden} older update{'s' if hidden != 1 else ''} not shown")
+    for event in news["events"]:
+        who = f"[{event['player']}] " if event["player"] else ""
+        lines.append(f"{'*' if event['version'] in about else ' '} {who}{event['message']}")
+    lines += ["", "Press any key to go back to the map."]
+    return lines
+
+
+def is_news(line):
+    return line.strip().lower() in NEWS_COMMANDS
 
 
 def is_quit(line):
@@ -421,6 +486,20 @@ def draw(scr, session, prompt=None):
         row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items  x enemy", curses.A_DIM
     )
     scr.addstr(row + 3, 0, status_line(view)[: w - 1])
+    if session.overlay is not None:
+        draw_overlay(scr, session.overlay, h, w)
     if prompt is not None:
         scr.move(row, min(len(prompt) + 1, w - 1))
     scr.refresh()
+
+
+def draw_overlay(scr, lines, h, w):
+    """A box of text over the map; the newest lines win when it doesn't all fit."""
+    width = min(w - 4, max(len(line) for line in lines) + 4)
+    room = h - 4
+    shown = lines if len(lines) <= room else [lines[0], "  ..."] + lines[-(room - 2) :]
+    top = 1
+    for i, line in enumerate(
+        ["-" * width] + [f"| {line[: width - 4]:<{width - 4}} |" for line in shown] + ["-" * width]
+    ):
+        scr.addstr(top + i, 2, line[: w - 3], curses.A_REVERSE if i == 0 or i == len(shown) + 1 else 0)

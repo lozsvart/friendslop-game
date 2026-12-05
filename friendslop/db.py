@@ -155,16 +155,25 @@ class GameStore:
     def commit(self, game, events=()):
         """Write the game's current state and append events, in one transaction.
 
-        events are dicts with time, client, player, team and message. Returns
-        them with their version (event id) filled in.
+        events are dicts with time, client, player, team, message and (optionally) about.
+        Returns them with their version (event id) filled in.
         """
         stored = []
         with self._transaction():
             self._write_state(game)
             for event in events:
+                event = {"about": None, **event}
                 cur = self.conn.execute(
-                    "INSERT INTO events (time, client, player, team, message) VALUES (?, ?, ?, ?, ?)",
-                    (event["time"], event["client"], event["player"], event["team"], event["message"]),
+                    "INSERT INTO events (time, client, player, team, message, about) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        event["time"],
+                        event["client"],
+                        event["player"],
+                        event["team"],
+                        event["message"],
+                        event["about"],
+                    ),
                 )
                 stored.append({"version": cur.lastrowid, **event})
         return stored
@@ -218,24 +227,41 @@ class GameStore:
     def events(self, since=0, team=None, limit=MAX_EVENTS_PER_READ):
         """Up to limit events after version since, oldest first; with a team, that team's and
         game-wide events only."""
-        query = "SELECT id, time, client, player, team, message FROM events WHERE id > ?"
+        query = f"SELECT {_EVENT_COLUMNS} FROM events WHERE id > ?"
         args: list = [since]
         if team is not None:
             query += " AND (team IS NULL OR team = ?)"
             args.append(team)
         query += " ORDER BY id LIMIT ?"
         args.append(limit)
-        return [
-            {
-                "version": r["id"],
-                "time": r["time"],
-                "client": r["client"],
-                "player": r["player"],
-                "team": r["team"],
-                "message": r["message"],
-            }
-            for r in self.conn.execute(query, args)
-        ]
+        return [_event(r) for r in self.conn.execute(query, args)]
+
+    # --- news: what a player missed ------------------------------------------
+
+    def news_seen(self, player):
+        row = self.conn.execute("SELECT news_seen FROM players WHERE name = ?", (player,)).fetchone()
+        return row[0] if row else 0
+
+    def set_news_seen(self, player, version):
+        """Record that player has read up to version (it never goes back)."""
+        with self._transaction():
+            self.conn.execute(
+                "UPDATE players SET news_seen = MAX(news_seen, ?) WHERE name = ?", (version, player)
+            )
+
+    def news(self, player, team, since, limit):
+        """What player missed after version since: (newest `limit` of the team's and game-wide
+        events not done by them, oldest first; how many there are in all; events about them)."""
+        where = "id > ? AND (team IS NULL OR team = ?) AND (player IS NULL OR player != ?)"
+        args = (since, team, player)
+        total = self.conn.execute(f"SELECT COUNT(*) FROM events WHERE {where}", args).fetchone()[0]
+        newest = self.conn.execute(
+            f"SELECT {_EVENT_COLUMNS} FROM events WHERE {where} ORDER BY id DESC LIMIT ?", (*args, limit)
+        ).fetchall()
+        about = self.conn.execute(
+            f"SELECT {_EVENT_COLUMNS} FROM events WHERE id > ? AND about = ? ORDER BY id", (since, player)
+        ).fetchall()
+        return [_event(r) for r in reversed(newest)], total, [_event(r) for r in about]
 
     # --- internals ---------------------------------------------------------
 
@@ -296,6 +322,21 @@ def _ensure_id(item, next_id):
         item["id"] = next_id
         next_id += 1
     return next_id
+
+
+_EVENT_COLUMNS = "id, time, client, player, team, message, about"
+
+
+def _event(row):
+    return {
+        "version": row["id"],
+        "time": row["time"],
+        "client": row["client"],
+        "player": row["player"],
+        "team": row["team"],
+        "message": row["message"],
+        "about": row["about"],
+    }
 
 
 class _Transaction:

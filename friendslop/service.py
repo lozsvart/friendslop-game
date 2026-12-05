@@ -21,9 +21,11 @@ from pathlib import Path
 from . import auth, text
 from .commands import CommandError, run_command
 from .db import MAX_EVENTS_PER_READ, GameStore, latest_version
-from .game import ActionRefused, Game, UnknownPlayer
+from .game import BASE, ActionRefused, Game, Thrown, UnknownPlayer
 from .rules import DIRECTIONS, RELICS_TO_WIN
 from .views import check_team, team_map
+
+NEWS_LIMIT = 50  # events listed in a player's news; older ones are only counted
 
 
 def utc_now() -> datetime:
@@ -184,6 +186,34 @@ class GameService:
                 "version": self.version,
             }
 
+    def news(self, player, limit=NEWS_LIMIT):
+        """What player missed since they last marked news as read.
+
+        Returns {since, version, total, events, for_you}: events are the newest `limit`
+        of their team's and game-wide events not done by them (total counts them all);
+        for_you are the events about them, such as a teammate's throw they caught.
+        """
+        with self._lock:
+            self._tick()
+            self._check_player(player)
+            since = self.store.news_seen(player)
+            events, total, for_you = self.store.news(player, self.game.team_of[player], since, limit)
+            return {
+                "since": since,
+                "version": self.version,
+                "total": total,
+                "events": events,
+                "for_you": for_you,
+            }
+
+    def mark_news_seen(self, player, version):
+        """Record that player has read the news up to version (capped at the current version)."""
+        with self._lock:
+            self._check_player(player)
+            seen = max(0, min(int(version), self.version))
+            self.store.set_news_seen(player, seen)
+            return {"ok": True, "seen": max(seen, self.store.news_seen(player)), "version": self.version}
+
     def health(self):
         """A cheap liveness check: the game is loaded and the database answers."""
         with self._lock:
@@ -270,12 +300,14 @@ class GameService:
             return {"ok": False, "error": error, "reason": refusal_reason(e), "version": self.version}
         if result is None:  # empty command line
             return {"ok": True, "message": "", "version": self.version}
-        message = self._record(player, text.message(result), client)
+        about = result.target if isinstance(result, Thrown) and result.target != BASE else None
+        message = self._record(player, text.message(result), client, about)
         self._commit()
         return {"ok": True, "message": message, "version": self.version}
 
-    def _record(self, player, message, client):
-        """Queue an event for the change in progress; _commit stores it."""
+    def _record(self, player, message, client, about=None):
+        """Queue an event for the change in progress; _commit stores it. about names a player
+        the event concerns besides the actor (e.g. who caught a throw), for their news."""
         self._pending.append(
             {
                 "time": self.now().isoformat(),
@@ -283,6 +315,7 @@ class GameService:
                 "player": player,
                 "team": self.game.team_of.get(player) if player else None,
                 "message": message,
+                "about": about,
             }
         )
         return message

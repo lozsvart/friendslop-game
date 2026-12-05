@@ -4,6 +4,11 @@ A playable prototype of the Friendslop game (see [`friendslop-game-design.md`](f
 
 Not in this prototype yet: stealing, guard and outposts, and the 14-day deadline. Progress towards production is tracked in [`tasks/production-readiness.md`](tasks/production-readiness.md).
 
+**Guides:**
+- **Players:** [docs/playing.md](docs/playing.md) covers installing, logging in, the daily routine, rules and keys.
+- **Whoever runs a game:** [docs/operations.md](docs/operations.md) is the runbook, and [docs/deploy.md](docs/deploy.md) covers deploying.
+- **Developers:** read on.
+
 ## Setup
 
 The project uses [uv](https://docs.astral.sh/uv/) and Python 3.12+ (pinned in `.python-version`). uv installs the right Python and the locked dependencies (`uv.lock`):
@@ -18,6 +23,15 @@ uv sync --all-extras             # creates .venv with Python 3.12, the server ex
 ## Playing in the terminal
 
 The terminal game and client need only the standard library; Flask is only for the server (the `server` extra). `python -m friendslop` works as well as `friendslop`.
+
+**Giving players the client.** Players don't need this repository. Build the package and send them the wheel (or a git URL); they install it with pipx:
+
+```
+uv build                                   # dist/friendslop-<version>-py3-none-any.whl
+pipx install dist/friendslop-*.whl         # what players run; or: pipx install git+https://…/friendslop.git
+```
+
+The plain package is the terminal client only: no Flask, no server dependencies. `friendslop-server` and `friendslop-serve` say which extra to install if someone runs them (`friendslop[server]`, `friendslop[server,deploy]`). It isn't on PyPI.
 
 **Playing on a server (the normal way).** The game admin gives you a secret (it starts with `ps_`). Log in once, then play as yourself:
 
@@ -72,6 +86,7 @@ b j n
 | `:throw <who>` | throw the carried item to a teammate (name, or number 1–4 in the team) within 7 − weight king-moves |
 | `:throw base` | throw the carried item onto your team's base, delivering it |
 | `:turn` | start the next day now (admin/debug; days normally start at 06:00 Budapest time) |
+| `:news` | what happened while you were away (shown in short when you start, logged in) |
 
 ## Rules in this prototype
 

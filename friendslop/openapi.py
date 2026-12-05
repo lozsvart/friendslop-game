@@ -21,6 +21,7 @@ REQUEST_MODELS: list[type[BaseModel]] = [
     api.MoveRequest,
     api.ThrowRequest,
     api.CommandRequest,
+    api.NewsSeenRequest,
 ]
 RESPONSE_MODELS: list[type[BaseModel]] = [
     api.Error,
@@ -31,6 +32,8 @@ RESPONSE_MODELS: list[type[BaseModel]] = [
     api.ActionResult,
     api.MoveResult,
     api.Scoreboard,
+    api.News,
+    api.NewsSeen,
     api.Health,
 ]
 
@@ -129,6 +132,21 @@ def spec():
                     "summary": "Who the token belongs to",
                     "security": _SECURED,
                     "responses": {"200": _json(api.Me, "The caller"), **_errors(401, 429)},
+                }
+            },
+            "/v1/news": {
+                "get": {
+                    "summary": "What the player missed since they last marked news as read (players only)",
+                    "security": _SECURED,
+                    "responses": {"200": _json(api.News, "The news"), **_errors(401, 403, 429)},
+                }
+            },
+            "/v1/news/seen": {
+                "post": {
+                    "summary": "Mark the news as read up to a version (players only)",
+                    "security": _SECURED,
+                    "requestBody": _body(api.NewsSeenRequest),
+                    "responses": {"200": _json(api.NewsSeen, "Recorded"), **_errors(400, 401, 403, 429)},
                 }
             },
             "/v1/scoreboard": {
