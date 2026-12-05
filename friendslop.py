@@ -32,9 +32,9 @@ team its effect:
     vision lens -> +1 vision radius (stacks)
     satchel -> +5 AP cap
     boots, toolkit -> no effect yet (the design doc doesn't define one)
-Relics can't be delivered yet.
+    relic -> counts towards the win: deliver 4 relics and team A wins
 
-Not in this prototype: relic delivery and winning, stealing, outposts, team B.
+Not in this prototype: stealing, outposts, team B, the 14-day deadline.
 """
 
 import argparse
@@ -58,7 +58,7 @@ OBSTACLES = {"~": "river", "#": "rock wall", ":": "chasm"}
 TERRAIN_NAMES = {".": "plains", "f": "forest", "h": "hills", "A": "base A", "B": "base B"}
 # Items that can be delivered to base, and the obstacle each one unlocks for the team.
 DELIVERY_UNLOCKS = {"rope": "~", "pickaxe": "#", "bridge kit": ":"}
-NOT_DELIVERABLE = {"relic"}  # relic delivery (the win condition) isn't in yet
+RELICS_TO_WIN = 4  # first team to deliver 4 of the 7 relics wins
 
 # Action points (design doc: "AP cost table (initial)")
 AP_PER_DAY, AP_CAP, SATCHEL_AP_BONUS = 20, 40, 5
@@ -242,6 +242,14 @@ class Game:
         return f" (-{cost} AP, {self.ap[player]} left)"
 
     @property
+    def relics_delivered(self):
+        return self.delivered.count("relic")
+
+    @property
+    def won(self):
+        return self.relics_delivered >= RELICS_TO_WIN
+
+    @property
     def vision_radius(self):
         return VISION_RADIUS + self.delivered.count("vision lens")
 
@@ -268,12 +276,19 @@ class Game:
             return text + f"Vision radius is now {self.vision_radius}."
         if name == "satchel":
             return text + f"AP cap is now {self.ap_cap}."
+        if name == "relic":
+            count = self.relics_delivered
+            if count == RELICS_TO_WIN:
+                return text + f"That's {count} relics: TEAM A WINS on day {self.day}!"
+            if count > RELICS_TO_WIN:
+                return text + f"That's {count} relics (team A has already won)."
+            return text + f"Relics delivered: {count}/{RELICS_TO_WIN}."
         return text + "It has no effect yet."
 
     def deliver_if_home(self, player):
         """Deliver what the player carries if they stand on base A with a deliverable item."""
         held = self.carrying.get(player)
-        if self.players[player] != BASE_A or not held or held["name"] in NOT_DELIVERABLE:
+        if self.players[player] != BASE_A or not held:
             return None
         self.carrying[player] = None
         return self.deliver(held)
@@ -361,8 +376,6 @@ def find_teammate(game, player, args):
 def throw_to_base(game, player, held):
     dist = king_distance(game.players[player], BASE_A)
     reach = throw_range(held)
-    if held["name"] in NOT_DELIVERABLE:
-        return f"The {held['name']} can't be delivered yet."
     if dist > reach:
         return (f"Base A is {dist} tiles away; a {held['name']} (weight {held['weight']}) "
                 f"only flies {reach}.")
@@ -531,7 +544,8 @@ def draw(scr, game, active, message, prompt=None):
     scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
                curses.A_DIM)
     ap = f"AP cap {game.ap_cap}" if game.ap_enabled else "AP off"
-    line = f"Day {game.day}  {ap}  Vision {game.vision_radius}"
+    relics = f"Relics {game.relics_delivered}/{RELICS_TO_WIN}" + ("  TEAM A WON!" if game.won else "")
+    line = f"Day {game.day}  {relics}  {ap}  Vision {game.vision_radius}"
     if game.delivered:
         counts = Counter(game.delivered)
         delivered = ", ".join(n if c == 1 else f"{c}x {n}" for n, c in counts.items())
