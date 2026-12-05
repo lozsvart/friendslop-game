@@ -3,25 +3,8 @@
 saves after every change, and terminals connect to it as clients.
 
     .venv/bin/python server.py [--host 127.0.0.1] [--port 8000] [--state PATH] [--new] [--no-ap]
-    python3 friendslop.py --server http://127.0.0.1:8000      # play in the terminal
 
-Endpoints (JSON; refused actions answer 409 with {"ok": false, "error": ...}):
-    GET  /teams/<team>/map          team A's view; '?' marks unseen tiles
-    GET  /events?since=N            changes after version N, for clients to follow along
-    POST /players/<name>/move       {"steps": ["ne", "e"]}  stops at the first refused step
-    POST /players/<name>/pick
-    POST /players/<name>/drop
-    POST /players/<name>/throw      {"target": "bob" | "2" | "base"}
-    POST /players/<name>/command    {"line": "throw base"}  same syntax as the ':' line
-    POST /turn                      end the day
-
-An optional X-Client header names the caller in events (default "api").
-Example:
-    curl -X POST localhost:8000/players/bob/move -H 'Content-Type: application/json' \\
-         -d '{"steps": ["se", "se"]}'
-
-There is no authentication yet, so the server only listens on localhost unless
---host says otherwise.
+See README.md for the endpoints and examples.
 """
 
 import argparse
