@@ -16,8 +16,13 @@ Commands:
     :drop           drop the carried item on the character's tile
     :throw [who]    throw the carried item to a teammate (name or number) within
                     7 - weight king-moves; with two players, 'who' can be left out
+    :throw base     throw the carried item onto base A, delivering it
 
-Not in this prototype: AP, item effects, delivery, keys, stealing, team B.
+Delivery: bring the rope to base A (walk onto the base carrying it, catch it
+while standing there, or throw it onto the base). It is used up, and from then
+on both players can cross rivers.
+
+Not in this prototype: AP, delivery of other items, stealing, team B.
 """
 
 import argparse
@@ -38,6 +43,9 @@ BASE_A = (0, 0)
 
 OBSTACLES = {"~": "river", "#": "rock wall", ":": "chasm"}
 TERRAIN_NAMES = {".": "plains", "f": "forest", "h": "hills", "A": "base A", "B": "base B"}
+# Items that can be delivered to base, and the obstacle each one unlocks for the team.
+# Only the rope so far; the pickaxe ('#') and bridge kit (':') would go here next.
+DELIVERY_UNLOCKS = {"rope": "~"}
 ITEM_SYMBOLS = set("rpbR*")
 ITEM_KINDS = {"r": "rope", "p": "pickaxe", "b": "bridge kit", "R": "relic", "*": "item"}
 
@@ -104,20 +112,25 @@ def load_map(path=MAP_FILE):
     return grid, items
 
 
-def blocked(grid, x, y):
-    return not (0 <= x < SIZE and 0 <= y < SIZE) or grid[y][x] in OBSTACLES
+def blocked(grid, x, y, unlocked=()):
+    if not (0 <= x < SIZE and 0 <= y < SIZE):
+        return True
+    return grid[y][x] in OBSTACLES and grid[y][x] not in unlocked
 
 
-def try_step(grid, pos, delta):
-    """Return (new_pos, None), or (pos, reason) if the step is not allowed."""
+def try_step(grid, pos, delta, unlocked=()):
+    """Return (new_pos, None), or (pos, reason) if the step is not allowed.
+
+    unlocked holds the obstacle symbols the team can already cross.
+    """
     dx, dy = delta
     x, y = pos
     nx, ny = x + dx, y + dy
     if not (0 <= nx < SIZE and 0 <= ny < SIZE):
         return pos, "edge of the map"
-    if grid[ny][nx] in OBSTACLES:
+    if blocked(grid, nx, ny, unlocked):
         return pos, f"{OBSTACLES[grid[ny][nx]]} at ({nx},{ny})"
-    if dx and dy and blocked(grid, x + dx, y) and blocked(grid, x, y + dy):
+    if dx and dy and blocked(grid, x + dx, y, unlocked) and blocked(grid, x, y + dy, unlocked):
         return pos, "can't squeeze diagonally between two obstacles"
     return (nx, ny), None
 
@@ -152,6 +165,8 @@ class Game:
             # (x, y) -> item lying on the map; one item per tile
             self.items = {pos: make_item(pos, s) for pos, s in map_items.items()}
             self.carrying = {p: None for p in PLAYERS}  # player -> item or None
+            self.delivered = []    # names of items delivered to base A
+            self.unlocked = set()  # obstacle symbols the team can cross
             return
         raw = json.loads(STATE_FILE.read_text())
         self.players = {p: tuple(xy) for p, xy in raw["players"].items()}
@@ -172,6 +187,8 @@ class Game:
                 sym = next((s for s, n in ITEM_KINDS.items() if n == held), "*")
                 held = {"sym": sym, "name": held, "weight": ITEM_WEIGHTS.get(held, DEFAULT_WEIGHT)}
             self.carrying[p] = held
+        self.delivered = raw.get("delivered", [])
+        self.unlocked = set(raw.get("unlocked", []))
 
     def save(self):
         STATE_FILE.write_text(json.dumps({
@@ -179,7 +196,25 @@ class Game:
             "seen": sorted(list(xy) for xy in self.seen),
             "items": [{"x": x, "y": y, **item} for (x, y), item in sorted(self.items.items())],
             "carrying": self.carrying,
+            "delivered": self.delivered,
+            "unlocked": sorted(self.unlocked),
         }))
+
+    def deliver(self, item):
+        """Record an item arriving at base A. Returns the message to show."""
+        self.delivered.append(item["name"])
+        obstacle = DELIVERY_UNLOCKS[item["name"]]
+        self.unlocked.add(obstacle)
+        return (f"The {item['name']} is delivered to base A! "
+                f"The team can now cross {OBSTACLES[obstacle]}s.")
+
+    def deliver_if_home(self, player):
+        """Deliver what the player carries if they stand on base A with a deliverable item."""
+        held = self.carrying.get(player)
+        if self.players[player] != BASE_A or not held or held["name"] not in DELIVERY_UNLOCKS:
+            return None
+        self.carrying[player] = None
+        return self.deliver(held)
 
 
 # --- commands (typed after ':') --------------------------------------------
@@ -228,10 +263,26 @@ def find_teammate(game, player, args):
     return who, None
 
 
+def throw_to_base(game, player, held):
+    dist = king_distance(game.players[player], BASE_A)
+    reach = throw_range(held)
+    if held["name"] not in DELIVERY_UNLOCKS:
+        return f"Only the rope can be delivered for now, not the {held['name']}."
+    if dist > reach:
+        return (f"Base A is {dist} tiles away; a {held['name']} (weight {held['weight']}) "
+                f"only flies {reach}.")
+    game.carrying[player] = None
+    message = f"{player} threw the {held['name']} {dist} tiles onto base A. " + game.deliver(held)
+    game.save()
+    return message
+
+
 def cmd_throw(game, player, args):
     held = game.carrying.get(player)
     if not held:
         return f"{player} isn't carrying anything to throw."
+    if args and args[0].lower() in ("base", "a"):
+        return throw_to_base(game, player, held)
     target, error = find_teammate(game, player, args)
     if error:
         return error
@@ -244,8 +295,12 @@ def cmd_throw(game, player, args):
         return f"The throw fails: {target} is already carrying a {game.carrying[target]['name']}."
     game.carrying[target] = held
     game.carrying[player] = None
+    message = f"{player} threw the {held['name']} {dist} tiles to {target}, who caught it."
+    delivered = game.deliver_if_home(target)  # catcher standing on the base
+    if delivered:
+        message += " " + delivered
     game.save()
-    return f"{player} threw the {held['name']} {dist} tiles to {target}, who caught it."
+    return message
 
 
 COMMANDS = {"pick": cmd_pick, "drop": cmd_drop, "throw": cmd_throw}
@@ -357,6 +412,10 @@ def draw(scr, game, active, message, prompt=None):
                curses.A_DIM)
     scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
                curses.A_DIM)
+    if game.delivered:
+        crossable = ", ".join(OBSTACLES[o] + "s" for o in sorted(game.unlocked))
+        scr.addstr(row + 3, 0, f"Delivered: {', '.join(game.delivered)}.  "
+                               f"Team can cross: {crossable}."[: w - 1])
     if prompt is not None:
         scr.move(row, min(len(prompt) + 1, w - 1))
     scr.refresh()
@@ -404,16 +463,19 @@ def run(scr, game):
             line = read_command(scr, game, active)
             message = "" if line is None else run_command(game, active, line)
         elif ch in KEYS:
-            pos, reason = try_step(game.grid, game.players[active], KEYS[ch])
+            pos, reason = try_step(game.grid, game.players[active], KEYS[ch], game.unlocked)
             if reason:
                 message = f"{active} can't move: {reason}."
             else:
                 game.players[active] = pos
                 reveal(game.seen, pos)
-                game.save()
                 message = f"{active} moved to {pos}."
                 if pos in game.items:
                     message += f" There is a {game.items[pos]['name']} here (:pick)."
+                delivered = game.deliver_if_home(active)
+                if delivered:
+                    message += " " + delivered
+                game.save()
 
 
 def main(argv=None):
