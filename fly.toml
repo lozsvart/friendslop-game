@@ -1,6 +1,6 @@
 # Fly.io configuration for the Friendslop server. See docs/deploy.md for the
 # first-time setup (app, volume, secrets, creating the game).
-app = "friendslop"            # change to your app's name (fly apps create <name>)
+app = "friendslop-game"            # change to your app's name (fly apps create <name>)
 primary_region = "ams"        # a region near the players: fly platform regions
 
 [build]
