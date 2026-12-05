@@ -294,6 +294,65 @@ class PersistenceTest(ServiceTestCase):
         self.assertEqual(self.service.game.carrying["alice"]["id"], rope_id)
 
 
+class LoginTest(unittest.TestCase):
+    def setUp(self):
+        from tests.helpers import service_with_logins
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "game.db"
+        self.service, self.secrets, self.admin_secret = service_with_logins(self.path, clock=FakeClock())
+
+    def tearDown(self):
+        self.service.close()
+        self.tmp.cleanup()
+
+    def test_login_and_identify(self):
+        answer = self.service.login(self.secrets["grace"])
+        self.assertEqual((answer["player"], answer["team"]), ("grace", "b"))
+        identity = self.service.identify(answer["token"])
+        self.assertEqual((identity.player, identity.team, identity.admin), ("grace", "b", False))
+        self.assertTrue(identity.may_act_as("grace") and not identity.may_act_as("erin"))
+        self.assertTrue(identity.may_see_team("b") and not identity.may_see_team("a"))
+
+    def test_bad_secrets(self):
+        from friendslop.auth import NotAuthenticated
+
+        for secret in ("ps_wrong", "", None, 7, self.admin_secret):
+            with self.assertRaises(NotAuthenticated):
+                self.service.login(secret)
+
+    def test_identify_unknown_tokens(self):
+        for token in ("tk_nope", "", None, self.secrets["alice"]):
+            self.assertIsNone(self.service.identify(token))
+
+    def test_admin(self):
+        identity = self.service.identify(self.admin_secret)
+        self.assertTrue(identity.admin and identity.may_act_as("erin") and identity.may_see_team("a"))
+
+    def test_only_hashes_are_stored(self):
+        token = self.service.login(self.secrets["alice"])["token"]
+        dump = "\n".join(self.service.store.conn.iterdump())
+        for value in (token, self.secrets["alice"], self.admin_secret):
+            self.assertNotIn(value, dump)
+
+    def test_sessions_survive_a_restart(self):
+        token = self.service.login(self.secrets["alice"])["token"]
+        self.service.close()
+        self.service = GameService(self.path, GRID, MAP_ITEMS, clock=FakeClock())
+        self.assertEqual(self.service.identify(token).player, "alice")
+
+    def test_can_log_in(self):
+        self.assertTrue(self.service.can_log_in())
+        self.service.close()
+        self.service = GameService(Path(self.tmp.name) / "other.db", GRID, MAP_ITEMS)
+        self.assertFalse(self.service.can_log_in())
+
+    def test_missing_game_is_not_created_when_asked_not_to(self):
+        with self.assertRaises(LookupError):
+            GameService(Path(self.tmp.name) / "empty.db", GRID, MAP_ITEMS, create_if_missing=False)
+        GameService(Path(self.tmp.name) / "empty.db", GRID, MAP_ITEMS).close()  # the lock was released
+
+
 class ConcurrencyTest(ServiceTestCase):
     def test_parallel_actions_are_not_lost(self):
         self.service.close()

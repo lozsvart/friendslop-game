@@ -63,3 +63,22 @@ def snapshot(game):
         game.day,
         game.winner,
     )
+
+
+def service_with_logins(db_path, **kwargs):
+    """A GameService on a new sample game in which every player has a login secret.
+
+    Returns (service, {player: secret}, admin_secret). Secrets are set while the
+    game is closed, as friendslop-admin does, then the game is opened again.
+    """
+    from friendslop import auth
+    from friendslop.service import GameService
+
+    service = GameService(db_path, GRID, MAP_ITEMS, **kwargs)
+    secrets = {p: auth.new_player_secret() for p in service.game.players}
+    for player, secret in secrets.items():
+        service.store.set_secret(player, auth.digest(secret))
+    admin_secret = auth.new_admin_secret()
+    service.store.set_admin_hash(auth.digest(admin_secret))
+    service.close()
+    return GameService(db_path, GRID, MAP_ITEMS, **kwargs), secrets, admin_secret

@@ -11,7 +11,7 @@ While no key is pressed, it polls for events so changes made by other clients
 
 import curses
 
-from .client import BackendUnavailable
+from .client import AuthFailed, BackendUnavailable
 from .rules import ITEM_TYPES, OBSTACLES, TERRAIN_NAMES
 from .views import UNSEEN
 
@@ -37,6 +37,9 @@ QUIT_COMMANDS = {"q", "q!", "wq", "x", "quit"}
 TAB = 9
 ESC = 27
 CTRL_C = 3
+LOGIN_LOST = (
+    "Your login no longer works (the admin may have reset it). Log in again: friendslop login URL SECRET"
+)
 HELP = "hjkl move  yubn diagonal  5l repeat  Tab switch  : command  :q quit"
 
 # colour pair ids
@@ -49,16 +52,27 @@ C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE,
 class Session:
     """The latest view of the game plus the message line, kept up to date from a backend."""
 
-    def __init__(self, backend, team=DEFAULT_TEAM):
+    def __init__(self, backend, team=DEFAULT_TEAM, me=None):
+        """me is the logged-in player: then every action is theirs, and Tab only changes
+        which teammate the screen highlights. Without me (local mode) Tab picks who acts."""
         self.backend = backend
         self.team = team
+        self.me = me
         self.view = backend.view(team)
         self.version = self.view["version"]  # last event seen
         self.names = [p["name"] for p in own_players(self.view)]
-        self.active = self.names[0]
-        self.message = f"Team {team.upper()}: {self.active}'s turn. Explore!"
+        self.active = me or self.names[0]  # the highlighted player
+        if me:
+            self.message = f"Team {team.upper()}: you are {me}. Explore!"
+        else:
+            self.message = f"Team {team.upper()}: {self.active}'s turn. Explore!"
         self.online = True
         self.count = ""  # digits typed before a movement key, e.g. "5" for 5l
+
+    @property
+    def actor(self):
+        """Who moves and runs commands."""
+        return self.me or self.active
 
     def press(self, ch):
         """Handle a normal-mode key: a count digit, a movement key or Esc.
@@ -83,18 +97,27 @@ class Session:
     def switch(self, step):
         self.count = ""
         self.active = self.names[(self.names.index(self.active) + step) % len(self.names)]
-        self.message = f"Switched to {self.active}."
+        if not self.me:
+            self.message = f"Switched to {self.active}."
+        elif self.active == self.me:
+            self.message = f"Back to you, {self.me}."
+        else:
+            self.message = f"Looking at {self.active}. You control {self.me}."
 
     def move(self, direction, steps=1):
-        self._act(lambda: self.backend.move(self.active, [direction] * steps), steps)
+        self._act(lambda: self.backend.move(self.actor, [direction] * steps), steps)
 
     def command(self, line):
-        self._act(lambda: self.backend.command(self.active, line))
+        self._act(lambda: self.backend.command(self.actor, line))
 
     def poll(self):
         """Check for changes by other clients. Returns True if the screen needs redrawing."""
         try:
             changes = self.backend.events(self.version, self.team)
+        except AuthFailed:
+            changed = self.message != LOGIN_LOST
+            self.message = LOGIN_LOST
+            return changed
         except BackendUnavailable:
             if self.online:
                 self.online = False
@@ -118,6 +141,9 @@ class Session:
     def _act(self, call, steps=None):
         try:
             result = call()
+        except AuthFailed:
+            self.message = LOGIN_LOST
+            return
         except BackendUnavailable as e:
             self.online = False
             self.message = f"Server unreachable: {e}"
@@ -128,6 +154,8 @@ class Session:
     def _reload(self):
         try:
             self.view = self.backend.view(self.team)
+        except AuthFailed:
+            self.message = LOGIN_LOST
         except BackendUnavailable:
             self.online = False
 
@@ -186,15 +214,14 @@ def own_players(view):
     return [p for p in view["players"] if p["team"] == view["team"]]
 
 
-def player_line(view, i, player, active):
+def player_line(view, i, player, active, me=None):
+    """'> 1 alice …': > marks the highlighted player, * the logged-in player."""
     pos = (player["x"], player["y"])
-    marker = ">" if player["name"] == active else " "
+    marker = (">" if player["name"] == active else " ") + ("*" if player["name"] == me else " ")
     held = player["carrying"]
     held = f"{held['name']} (w{held['weight']})" if held else "-"
     ap = f"AP {player['ap']:2d}  " if view["ap_enabled"] else ""
-    return (
-        f"{marker} {i + 1} {player['name']:6s} {str(pos):9s} {ap}carrying: {held:12s} {describe(view, pos)}"
-    )
+    return f"{marker}{i + 1} {player['name']:6s} {str(pos):9s} {ap}carrying: {held:12s} {describe(view, pos)}"
 
 
 def status_line(view):
@@ -219,12 +246,12 @@ def status_line(view):
 # --- curses ------------------------------------------------------------------
 
 
-def play(backend, team=DEFAULT_TEAM):
+def play(backend, team=DEFAULT_TEAM, me=None):
     """Run the UI for one team until the player quits."""
     if hasattr(curses, "set_escdelay"):
         curses.set_escdelay(25)
     try:
-        curses.wrapper(run, Session(backend, team))
+        curses.wrapper(run, Session(backend, team, me))
     except KeyboardInterrupt:
         pass
 
@@ -375,7 +402,7 @@ def draw(scr, session, prompt=None):
     row = size + 2
     for i, p in enumerate(own):
         attr = curses.A_BOLD if p["name"] == active else 0
-        scr.addstr(row + i, 0, player_line(view, i, p, active)[: w - 1], attr)
+        scr.addstr(row + i, 0, player_line(view, i, p, active, session.me)[: w - 1], attr)
     row += len(names) + 1
     if prompt is not None:
         scr.addstr(row, 0, (":" + prompt)[: w - 1])

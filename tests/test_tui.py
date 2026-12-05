@@ -227,6 +227,48 @@ class VimKeysTest(SessionTestCase):
         )
 
 
+class LoggedInSessionTest(SessionTestCase):
+    """A terminal logged in as one player: it acts only as them; Tab only changes the highlight."""
+
+    def setUp(self):
+        super().setUp()
+        self.session = tui.Session(self.service, "a", me="bob")
+
+    def test_starts_on_the_logged_in_player(self):
+        self.assertEqual((self.session.active, self.session.actor), ("bob", "bob"))
+        self.assertEqual(self.session.message, "Team A: you are bob. Explore!")
+
+    def test_tab_looks_at_teammates_but_bob_still_acts(self):
+        self.session.switch(1)
+        self.assertEqual(self.session.active, "carol")
+        self.assertEqual(self.session.message, "Looking at carol. You control bob.")
+        self.session.press("l")
+        self.assertEqual(self.service.game.players["bob"], (1, 0))
+        self.assertEqual(self.service.game.players["carol"], (0, 0))
+        self.session.switch(-1)
+        self.assertEqual(self.session.message, "Back to you, bob.")
+
+    def test_player_line_marks_you(self):
+        view = self.session.view
+        bob = next(p for p in view["players"] if p["name"] == "bob")
+        self.assertTrue(tui.player_line(view, 1, bob, "carol", "bob").startswith(" *2 bob"))
+        self.assertTrue(tui.player_line(view, 1, bob, "bob", "bob").startswith(">*2 bob"))
+
+    def test_lost_login_is_reported(self):
+        from friendslop.client import AuthFailed
+
+        def refused(*args, **kwargs):
+            raise AuthFailed("unknown token")
+
+        self.service.events = refused
+        self.assertTrue(self.session.poll())
+        self.assertEqual(self.session.message, tui.LOGIN_LOST)
+        self.assertFalse(self.session.poll())  # said once, not on every poll
+        self.service.move = refused
+        self.session.press("l")
+        self.assertEqual(self.session.message, tui.LOGIN_LOST)
+
+
 class FakeScreen:
     """Just enough of a curses window to run tui.draw and tui.read_command headless."""
 

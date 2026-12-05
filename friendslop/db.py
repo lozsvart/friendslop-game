@@ -85,7 +85,8 @@ class GameStore:
     def create(self, game, now: datetime):
         """Store a new game, replacing any game (and event log) already in the file."""
         with self._transaction():
-            for table in ("events", "deliveries", "team_unlocks", "team_vision", "items", "players"):
+            tables = ("events", "deliveries", "team_unlocks", "team_vision", "items", "tokens", "players")
+            for table in tables:
                 self.conn.execute(f"DELETE FROM {table}")
             self.conn.execute("DELETE FROM game")
             self.conn.execute("DELETE FROM teams")
@@ -168,6 +169,46 @@ class GameStore:
                 stored.append({"version": cur.lastrowid, **event})
         return stored
 
+    # --- secrets and tokens (only their hashes are stored) ---------------------
+
+    def set_secret(self, player, secret_hash):
+        """Give a player a new login secret; this logs out all their sessions."""
+        with self._transaction():
+            if (
+                self.conn.execute(
+                    "UPDATE players SET secret_hash = ? WHERE name = ?", (secret_hash, player)
+                ).rowcount
+                != 1
+            ):
+                raise LookupError(f"no player called '{player}'")
+            self.conn.execute("DELETE FROM tokens WHERE player = ?", (player,))
+
+    def set_admin_hash(self, admin_hash):
+        with self._transaction():
+            self.conn.execute("UPDATE game SET admin_hash = ? WHERE id = 1", (admin_hash,))
+
+    def admin_hash(self):
+        row = self.conn.execute("SELECT admin_hash FROM game").fetchone()
+        return row[0] if row else None
+
+    def player_for_secret(self, secret_hash):
+        row = self.conn.execute("SELECT name FROM players WHERE secret_hash = ?", (secret_hash,)).fetchone()
+        return row[0] if row else None
+
+    def players_with_secrets(self):
+        return [r[0] for r in self.conn.execute("SELECT name FROM players WHERE secret_hash IS NOT NULL")]
+
+    def add_token(self, token_hash, player, now: datetime):
+        with self._transaction():
+            self.conn.execute(
+                "INSERT INTO tokens (token_hash, player, created_at) VALUES (?, ?, ?)",
+                (token_hash, player, now.isoformat()),
+            )
+
+    def tokens(self):
+        """{token_hash: player} for every live session."""
+        return {r[0]: r[1] for r in self.conn.execute("SELECT token_hash, player FROM tokens")}
+
     # --- events ------------------------------------------------------------
 
     def version(self):
@@ -208,7 +249,7 @@ class GameStore:
             "UPDATE game SET day = ?, winner = ?, ap_updated_at = ? WHERE id = 1",
             (game.day, game.winner, game.ap_updated_at.isoformat() if game.ap_updated_at else None),
         )
-        for table in ("items", "deliveries", "team_unlocks", "team_vision", "players"):
+        for table in ("items", "deliveries", "team_unlocks", "team_vision"):
             c.execute(f"DELETE FROM {table}")
         seats: dict[str, int] = {}
         rows = []
@@ -216,7 +257,13 @@ class GameStore:
             team = game.team_of[name]
             seats[team] = seats.get(team, -1) + 1
             rows.append((name, team, seats[team], x, y, game.ap[name]))
-        c.executemany("INSERT INTO players (name, team, seat, x, y, ap) VALUES (?, ?, ?, ?, ?, ?)", rows)
+        # Updated in place, not replaced: a player's row also holds their login secret.
+        c.executemany(
+            "INSERT INTO players (name, team, seat, x, y, ap) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (name) DO UPDATE SET team = excluded.team, seat = excluded.seat, "
+            "x = excluded.x, y = excluded.y, ap = excluded.ap",
+            rows,
+        )
         next_id = 1 + max(
             [i["id"] for i in game.items.values() if i.get("id")]
             + [i["id"] for i in game.carrying.values() if i and i.get("id")]

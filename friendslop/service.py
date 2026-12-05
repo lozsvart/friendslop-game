@@ -17,7 +17,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import text
+from . import auth, text
 from .commands import CommandError, run_command
 from .db import GameStore
 from .game import ActionRefused, Game, UnknownPlayer
@@ -45,6 +45,7 @@ class GameService:
         map_items,
         ap_enabled=True,
         new=False,
+        create_if_missing=True,
         client_id="local",
         clock: Callable[[], datetime] = utc_now,
     ):
@@ -66,12 +67,18 @@ class GameService:
             self._file_lock.close()
             raise
         try:
+            if not new and not create_if_missing and not self.store.has_game():
+                raise LookupError(f"{self.db_path} has no game yet")
             if new or not self.store.has_game():
                 self.game = Game.new(grid, map_items, ap_enabled=ap_enabled, now=self.now())
                 self.store.create(self.game, self.now())
             else:
                 self.game = self.store.load(ap_enabled=ap_enabled)
             self.version = self.store.version()
+            # Logins are cached: secrets and the admin secret can only change while the
+            # game is closed (friendslop-admin), so these can't go stale.
+            self._token_players = self.store.tokens()
+            self._admin_hash = self.store.admin_hash()
             self._tick()  # days that started while the game was closed
         except BaseException:
             self.close()
@@ -83,6 +90,36 @@ class GameService:
             self.store.close()
             self._file_lock.close()
             self._file_lock = None
+
+    # --- identity ----------------------------------------------------------
+
+    def login(self, secret):
+        """Trade a player's secret for a new session token. Raises auth.NotAuthenticated."""
+        with self._lock:
+            player = self.store.player_for_secret(auth.digest(secret)) if isinstance(secret, str) else None
+            if player is None:
+                raise auth.NotAuthenticated("unknown secret")
+            token = auth.new_token()
+            token_hash = auth.digest(token)
+            self.store.add_token(token_hash, player, self.now())
+            self._token_players[token_hash] = player
+            return {"token": token, "player": player, "team": self.game.team_of[player]}
+
+    def identify(self, token):
+        """The Identity behind a bearer token (a session token or the admin secret), or None."""
+        if not isinstance(token, str) or not token:
+            return None
+        token_hash = auth.digest(token)
+        with self._lock:
+            if auth.same_digest(token_hash, self._admin_hash):
+                return auth.ADMIN
+            player = self._token_players.get(token_hash)
+            return auth.Identity(player=player, team=self.game.team_of[player]) if player else None
+
+    def can_log_in(self):
+        """Whether anyone could log in: at least one player has a secret."""
+        with self._lock:
+            return bool(self.store.players_with_secrets())
 
     # --- reads -------------------------------------------------------------
 

@@ -20,7 +20,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | 0. Foundations | **Done** (2026-12-05) |
 | 1. Complete the core game | **In progress**: points 1 (teams) and 2 (daily AP) done (2026-12-05) |
 | 2. Persistence (SQLite) | **Done** (2026-12-05) |
-| 3. Identity and access | not started |
+| 3. Identity and access | **Done** (2026-12-05) |
 | 4. API for real use | not started |
 | 5. Deployment and operations | not started |
 | 6. Player experience and docs | not started |
@@ -44,10 +44,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | Several items per tile? | one item per tile (prototype simplification) |
 
 ### B. Platform and operations
-- **Identity and auth:**
-  - No `POST /auth` or player tokens; anyone can move anyone.
-  - A terminal controls a whole team of four; in the design each person controls one player.
-  - Team views aren't access-controlled.
+- **Identity and auth:** ~~no login; anyone can move anyone; a terminal controls a whole team; team views open to all~~. Done in Phase 3: per-player secrets and tokens, per-team access, admin-only actions. Brute-force protection on `/auth` comes with rate limiting (Phase 4); HTTPS with Phase 5.
 - **Persistence:** ~~JSON save with no backups; events lost on restart; SQLite still to come~~. Done in Phase 2: SQLite with migrations, a persistent event log, backups and restore. Off-machine backup copies are part of Phase 5.
 - **Serving:**
   - Flask's development server with no HTTPS.
@@ -139,14 +136,28 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - A move takes about 1 ms over HTTP, including the commit.
   - On macOS, `synchronous = FULL` doesn't force the disk's own cache to flush (`PRAGMA fullfsync` would). The Linux host planned for Phase 5 doesn't need it.
 
-### Phase 3: Identity and access
-- **Game setup:** admin CLI `friendslop-admin create-game --players players.csv` creates the game and prints one secret per player, to send privately.
-- **Login:** `POST /v1/auth` turns a secret into a token. Store only token hashes (`players.token_hash` in the design).
-- **Permissions:**
-  - Every action is for the token's own player.
-  - Map and events are visible only for the token's team.
-  - Admin endpoints and tools need an admin token.
-- **Terminal client:** `friendslop login <server> <secret>` stores the server and token in `~/.config/friendslop`. The client then controls only its own player and shows teammates read-only. Tab cycles the view, not control.
+### Phase 3: Identity and access: **done** (2026-12-05)
+- [x] **Game setup:** admin CLI `friendslop-admin create-game --players players.csv` creates the game and prints one secret per player, to send privately.
+  - The CSV is validated: lowercase names, teams a/b, 1–8 per team, no duplicates.
+  - It also prints an admin secret.
+  - `friendslop-admin reset-secret NAME | --all | --admin` rotates secrets and logs that player's sessions out. Imported games get their first secrets this way.
+  - Admin changes need the game closed, like the other admin commands. So rotating a leaked secret means a short server restart.
+- [x] **Login:** `POST /v1/auth` turns a secret into a token. Store only token hashes (`players.token_hash` in the design).
+  - Implemented as `POST /auth`, with `GET /me`. The `/v1` prefix for every endpoint comes with Phase 4's versioning.
+  - Migration `0002_auth.sql` adds `players.secret_hash`, `game.admin_hash` and a `tokens` table with one row per login, so a player can be logged in on several machines.
+  - Only SHA-256 hashes are stored; the secrets and tokens are 24 random characters.
+  - Players are now updated in place instead of being deleted and re-inserted on every save, so their secrets survive.
+- [x] **Permissions:**
+  - [x] Every action is for the token's own player (403 otherwise).
+  - [x] Map and events are visible only for the token's team. `/events` always filters to the player's team.
+  - [x] Admin endpoints and tools need an admin token. `POST /turn` and `:turn` are admin-only, and the admin secret works as a bearer token. Admin tools run locally on the server machine.
+  - Missing or invalid tokens get 401 with `WWW-Authenticate: Bearer`.
+  - The server no longer creates games: it refuses to start without one, and warns when nobody has a secret.
+- [x] **Terminal client:** `friendslop login <server> <secret>` stores the server and token in `~/.config/friendslop`. The client then controls only its own player and shows teammates read-only. Tab cycles the view, not control.
+  - The login is stored in `login.json`, readable only by the user (mode 600). `$FRIENDSLOP_CONFIG_DIR` or `$XDG_CONFIG_HOME` move it.
+  - `friendslop logout`.
+  - If the token stops working, the terminal says so and how to log in again.
+  - Local mode (`--local`, or any local option) stays for single-machine play without login.
 
 ### Phase 4: API for real use
 - **Versioning:** a `/v1` prefix. Keep a consistent error shape and add request validation (e.g. pydantic or marshmallow).

@@ -17,22 +17,31 @@ uv sync --all-extras             # creates .venv with Python 3.12, the server ex
 
 ## Playing in the terminal
 
-The terminal game and client need only the standard library; Flask is only for the server (the `server` extra).
+The terminal game and client need only the standard library; Flask is only for the server (the `server` extra). `python -m friendslop` works as well as `friendslop`.
+
+**Playing on a server (the normal way).** The game admin gives you a secret (it starts with `ps_`). Log in once, then play as yourself:
 
 ```
-uv run friendslop                # continue the saved game (or start one), playing team A
+uv run friendslop login http://game.example:8000 ps_…   # saved in ~/.config/friendslop/login.json
+uv run friendslop                                        # play
+uv run friendslop logout
+```
+
+You control only your own player. Tab moves the highlight (`>`) to a teammate so you can look at them; your own line is marked `*`. Changes made by teammates, through the REST API or by the daily reset, show up within a fraction of a second. If the admin resets your secret, the game asks you to log in again.
+
+**Local mode.** One machine, no server and no login: the terminal runs the game itself, and Tab picks which of the team's players acts.
+
+```
+uv run friendslop --local        # continue the local game (or start one), playing team A
 uv run friendslop --team b       # play team B
 uv run friendslop --new          # start a new game
 uv run friendslop --no-ap        # play without action points (nothing costs AP)
 uv run friendslop --db PATH      # use another game database
-uv run friendslop --server http://127.0.0.1:8000   # play a game that friendslop-server runs
 ```
 
-`python -m friendslop` works too.
+Any of these options means local mode; without a saved login, `friendslop` alone does too.
 
-A terminal plays one team: Tab cycles through that team's four players, numbered 1–4 on the map. Players of the other team show as `x` when they stand on a tile your team can see.
-
-Without `--server`, the terminal runs the game itself (local mode). With `--server`, the server owns the game and the terminal is one of its clients. Changes made through the REST API or other terminals show up within a fraction of a second.
+Your team's players are numbered on the map. Players of the other team show as `x` when they stand on a tile your team can see.
 
 The game is stored in an SQLite database, `friendslop.db` in the current directory, after every action (see [Game data](#game-data-backups-and-restore)). Only one process can have the game open at a time: local mode refuses to start while the server has the game open.
 
@@ -89,33 +98,60 @@ b j n
 The server needs Flask (the `server` extra, installed by `uv sync --all-extras`); the terminal game doesn't.
 
 ```
-uv run friendslop-server [--host 127.0.0.1] [--port 8000] [--db PATH] [--new] [--no-ap]
+uv run friendslop-admin create-game --players players.csv    # once: prints everyone's login secret
+uv run friendslop-server [--host 127.0.0.1] [--port 8000] [--db PATH] [--no-ap]
 ```
 
-The server owns the game: it keeps it in memory, saves after every change, and terminals connect to it as clients with `uv run friendslop --server http://127.0.0.1:8000`. `--new` and `--no-ap` are server options in this mode.
+The server owns the game: it keeps it in memory, saves after every change, and terminals connect to it as clients (`friendslop login …`). The server doesn't create games; `friendslop-admin create-game` does (see [Running a game](#running-a-game)).
 
-All endpoints use JSON. Refused actions answer 409 with `{"ok": false, "error": ...}`. Unknown players and teams answer 404, and malformed requests answer 400.
+**Logging in.** `POST /auth` with `{"secret": "ps_…"}` answers `{"token": "tk_…", "player": …, "team": …}`. Every other endpoint needs `Authorization: Bearer <token>`. The admin secret (`as_…`) works directly as a bearer token.
+
+**Permissions:**
+- A player acts only as themselves (otherwise 403).
+- A player sees only their own team's map and events (otherwise 403).
+- Starting a new day (`POST /turn`, `:turn`) is admin-only.
+- The admin can do everything.
+
+All endpoints use JSON. Missing or invalid tokens answer 401, refused actions 409 with `{"ok": false, "error": ...}`, unknown players and teams 404, and malformed requests 400.
 
 | Endpoint | Body | Purpose |
 |---|---|---|
+| `POST /auth` | `{"secret": "ps_…"}` | log in; no token needed |
+| `GET /me` | | who the token belongs to: `{"player", "team", "admin"}` |
 | `GET /teams/<team>/map` | | the team's view (`a` or `b`): `?` marks unseen tiles; enemies are listed only on seen tiles |
-| `GET /events?since=N&team=T` | | changes after version N, for clients to follow along; with `team`, only that team's events and new days |
+| `GET /events?since=N&team=T` | | changes after version N, for clients to follow along; players always get their own team's (`team` is for the admin) |
 | `POST /players/<name>/move` | `{"steps": ["ne", "e"]}` | move; stops at the first refused step |
 | `POST /players/<name>/pick` | | pick up |
 | `POST /players/<name>/drop` | | drop |
 | `POST /players/<name>/throw` | `{"target": "bob" \| "2" \| "base"}` | throw |
 | `POST /players/<name>/command` | `{"line": "throw base"}` | same syntax as the `:` line |
-| `POST /turn` | | start the next day now (admin/debug) |
+| `POST /turn` | | start the next day now (admin only) |
 
 Directions are `n ne e se s sw w nw`. An optional `X-Client` header names the caller in events (default `api`).
 
 ```
-curl -s localhost:8000/teams/a/map
-curl -X POST localhost:8000/players/bob/move -H 'Content-Type: application/json' \
-     -d '{"steps": ["se", "se"]}'
+TOKEN=$(curl -s -X POST localhost:8000/auth -H 'Content-Type: application/json' \
+        -d '{"secret": "ps_…"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -s localhost:8000/teams/a/map -H "Authorization: Bearer $TOKEN"
+curl -X POST localhost:8000/players/bob/move -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"steps": ["se", "se"]}'
 ```
 
-There is no authentication yet, so the server only listens on localhost unless `--host` says otherwise.
+The server only listens on localhost unless `--host` says otherwise. It speaks plain HTTP, so tokens travel unencrypted: put it behind HTTPS (Phase 5) before opening it to a network.
+
+## Running a game
+
+1. Write `players.csv`: a `name,team` header, then one player per line. Names are lowercase (a letter, then up to 19 letters, digits, `-` or `_`); teams are `a` and `b`, with 1 to 8 players each (the design plays 4 against 4). Lines starting with `#` are ignored.
+   ```
+   name,team
+   alice,a
+   erin,b
+   ```
+2. `uv run friendslop-admin create-game --players players.csv` creates the game and prints a secret for each player plus the admin secret. They're shown only once (the database keeps only hashes), so send each player their own secret privately.
+3. `uv run friendslop-server --host …` and tell players the URL; they run `friendslop login URL SECRET`.
+4. Lost or leaked secret: stop the server, then `uv run friendslop-admin reset-secret NAME` (or `--all`, `--admin`), and start the server again. The old secret stops working and that player's sessions are logged out.
+
+A game imported from a JSON save has no secrets yet: run `reset-secret --all --admin` once.
 
 ## Map files
 
@@ -156,12 +192,14 @@ uv run friendslop-admin import friendslop-state.json
 
 | Command | What it does |
 |---|---|
+| `create-game --players FILE.csv [--map FILE] [--force]` | start a new game and print every login secret; `--force` replaces a game already in the database |
+| `reset-secret NAME... \| --all \| --admin` | new secrets for players (or the admin); the old ones stop working |
 | `import FILE.json [--force]` | load an old JSON save; `--force` replaces a game already in the database |
 | `backup [--dir backups] [--keep 14]` | copy the database to `backups/friendslop-YYYYmmdd-HHMMSS.db` and keep the newest 14; safe while the game is running |
 | `restore BACKUP` | replace the database with a backup; the current file is kept as `friendslop.db.before-restore-…` |
 | `check` | integrity check plus a summary (schema, day, players, version) |
 
-`import` and `restore` refuse to run while the game is open, so stop the server (and local terminals) first.
+`create-game`, `reset-secret`, `import` and `restore` refuse to run while the game is open, so stop the server (and local terminals) first. `backup` and `check` work any time.
 
 **Nightly backup.** Run `backup` from cron on the machine that hosts the game, e.g. at 03:00:
 
@@ -191,15 +229,16 @@ Everything is in the `friendslop` package:
 | `db.py` | SQLite storage: schema migrations, one transaction per action, event log, backup and check |
 | `migrations/` | the numbered SQL schema files |
 | `storage.py` | the old JSON save format, used to import saves from earlier versions |
-| `admin.py` | the `friendslop-admin` command: import, backup, restore, check |
+| `admin.py` | the `friendslop-admin` command: create-game, reset-secret, import, backup, restore, check |
+| `auth.py` | secrets, tokens (stored only as hashes) and who may do what |
 | `text.py` | messages for players |
 | `commands.py` | parsing `:` commands |
 | `views.py` | read-only views of the game for one team |
 | `service.py` | the single owner of a running game: locking, storing each change, the event log |
 | `server.py` | REST API over `service.py` (Flask) |
-| `client.py` | HTTP client for `server.py` (standard library only) |
+| `client.py` | HTTP client for `server.py` (standard library only) and the saved login |
 | `tui.py` | the curses terminal UI; draws from views, local or over HTTP |
-| `cli.py` | the terminal game's entry point (`friendslop` command; also `python -m friendslop`) |
+| `cli.py` | the `friendslop` command: login, logout, online and local play (also `python -m friendslop`) |
 | `maps/sample-map.txt` | the sample map |
 
 Tests are in `tests/`; the production-readiness plan is in [`tasks/production-readiness.md`](tasks/production-readiness.md).

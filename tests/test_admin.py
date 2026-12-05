@@ -6,7 +6,7 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
-from friendslop import admin, cli, db
+from friendslop import admin, auth, cli, db
 from friendslop.db import GameStore
 from friendslop.service import GameService
 from tests.helpers import GRID, MAP_ITEMS, FakeClock
@@ -52,6 +52,107 @@ class AdminTestCase(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             admin.main(list(argv))
         return out.getvalue()
+
+
+PLAYERS_CSV = """name,team
+# a comment line, and a blank line follow
+
+Anna,a
+bela,a
+cili,b
+"""
+
+
+class CreateGameTest(AdminTestCase):
+    def setUp(self):
+        super().setUp()
+        self.csv = self.dir / "players.csv"
+        self.csv.write_text(PLAYERS_CSV)
+
+    def test_create_game_with_secrets(self):
+        game, secrets, admin_secret = admin.create_game(self.csv, self.db, now=NOW)
+        self.assertEqual((game.members("a"), game.members("b")), (["anna", "bela"], ["cili"]))
+        self.assertEqual(set(secrets), {"anna", "bela", "cili"})
+        self.assertEqual(len(set(secrets.values())), 3)
+        self.assertTrue(admin_secret.startswith("as_"))
+        service = self.service()
+        try:
+            self.assertEqual(service.login(secrets["cili"])["team"], "b")
+            self.assertTrue(service.identify(admin_secret).admin)
+            stored = [r[0] for r in service.store.conn.execute("SELECT secret_hash FROM players")]
+            self.assertNotIn(secrets["anna"], stored)  # only hashes are kept
+        finally:
+            service.close()
+        self.assertEqual(self.stored().players["cili"], (24, 24))
+
+    def test_roster_errors(self):
+        bad = {
+            "name,colour\nanna,a\n": "header",
+            "name,team\nAnna Smith,a\ncili,b\n": "isn't a valid name",
+            "name,team\nanna,c\ncili,b\n": "team must be one of a, b",
+            "name,team\nanna,a\nanna,b\n": "listed twice",
+            "name,team\nanna,a\nbela,a\n": "team B needs 1 to 8 players, not 0",
+            "name,team\n" + "".join(f"p{i},a\n" for i in range(9)) + "cili,b\n": "team A needs 1 to 8",
+        }
+        for text, message in bad.items():
+            self.csv.write_text(text)
+            with self.assertRaisesRegex(admin.AdminError, message):
+                admin.read_roster(self.csv)
+        with self.assertRaisesRegex(admin.AdminError, "doesn't exist"):
+            admin.read_roster(self.dir / "missing.csv")
+
+    def test_create_game_does_not_replace_a_game_without_force(self):
+        admin.create_game(self.csv, self.db, now=NOW)
+        with self.assertRaisesRegex(admin.AdminError, "already has a game"):
+            admin.create_game(self.csv, self.db, now=NOW)
+        admin.create_game(self.csv, self.db, force=True, now=NOW)
+
+    def test_create_game_refuses_while_open(self):
+        admin.create_game(self.csv, self.db, now=NOW)
+        service = self.service()
+        try:
+            with self.assertRaisesRegex(admin.AdminError, "open in another process"):
+                admin.create_game(self.csv, self.db, force=True, now=NOW)
+        finally:
+            service.close()
+
+    def test_reset_secret(self):
+        _, secrets, admin_secret = admin.create_game(self.csv, self.db, now=NOW)
+        service = self.service()
+        token = service.login(secrets["anna"])["token"]
+        service.close()
+        new = admin.reset_secrets(self.db, ["anna"], admin=True)
+        self.assertEqual(set(new), {"anna", "(admin)"})
+        service = self.service()
+        try:
+            self.assertIsNone(service.identify(token))  # her sessions were logged out
+            with self.assertRaises(auth.NotAuthenticated):
+                service.login(secrets["anna"])  # the old secret no longer works
+            self.assertEqual(service.login(new["anna"])["player"], "anna")
+            self.assertTrue(service.login(secrets["bela"])["token"])  # others are untouched
+            self.assertIsNone(service.identify(admin_secret))
+            self.assertTrue(service.identify(new["(admin)"]).admin)
+        finally:
+            service.close()
+
+    def test_reset_secret_for_everyone_and_errors(self):
+        admin.create_game(self.csv, self.db, now=NOW)
+        self.assertEqual(set(admin.reset_secrets(self.db, everyone=True)), {"anna", "bela", "cili"})
+        with self.assertRaisesRegex(admin.AdminError, "no player called 'zed'"):
+            admin.reset_secrets(self.db, ["zed"])
+        with self.assertRaisesRegex(admin.AdminError, "doesn't exist"):
+            admin.reset_secrets(self.dir / "nope.db", everyone=True)
+
+    def test_create_game_command_prints_secrets(self):
+        out = self.run_main("create-game", "--players", str(self.csv), "--db", str(self.db))
+        self.assertIn("3 players", out)
+        self.assertRegex(out, r"anna\s+team A\s+ps_\S+")
+        self.assertRegex(out, r"\(admin\)\s+as_\S+")
+        self.assertIn("shown only once", out)
+        out = self.run_main("reset-secret", "bela", "--db", str(self.db))
+        self.assertRegex(out, r"bela\s+ps_\S+")
+        with self.assertRaises(SystemExit):
+            admin.main(["reset-secret", "--db", str(self.db)])  # nobody named
 
 
 class ImportTest(AdminTestCase):
@@ -155,7 +256,7 @@ class CommandLineTest(AdminTestCase):
     def test_check(self):
         admin.import_json(self.json, self.db, now=NOW)
         self.assertIn(
-            "ok (schema 1, day 8, 8 players, version 0)", self.run_main("check", "--db", str(self.db))
+            "ok (schema 2, day 8, 8 players, version 0)", self.run_main("check", "--db", str(self.db))
         )
         with self.assertRaises(SystemExit) as ctx:
             admin.main(["check", "--db", str(self.dir / "missing.db")])

@@ -1,0 +1,95 @@
+"""The `friendslop` command: login, logout and choosing between online and local play."""
+
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from friendslop import cli, client
+from friendslop.client import AuthFailed, BackendUnavailable
+
+
+class CliTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        patcher = mock.patch.dict(os.environ, {"FRIENDSLOP_CONFIG_DIR": self.tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(list(argv))
+        return out.getvalue()
+
+
+class LoginTest(CliTestCase):
+    def test_login_saves_the_token(self):
+        with mock.patch.object(cli.HttpBackend, "login", autospec=True) as login:
+            login.return_value = {"token": "tk_1", "player": "erin", "team": "b"}
+            out = self.run_cli("login", "http://game:8000/", "ps_secret")
+        login.assert_called_once_with(mock.ANY, "ps_secret")
+        self.assertIn("Logged in to http://game:8000 as erin (team B)", out)
+        self.assertEqual(
+            client.load_login(),
+            {"server": "http://game:8000", "token": "tk_1", "player": "erin", "team": "b"},
+        )
+
+    def test_login_with_a_wrong_secret(self):
+        with mock.patch.object(cli.HttpBackend, "login", side_effect=AuthFailed("unknown secret")):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main(["login", "http://game:8000", "ps_bad"])
+        self.assertIn("didn't accept that secret", str(ctx.exception.code))
+        self.assertIsNone(client.load_login())
+
+    def test_login_to_an_unreachable_server(self):
+        with mock.patch.object(cli.HttpBackend, "login", side_effect=BackendUnavailable("can't reach it")):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main(["login", "http://game:8000", "ps_x"])
+        self.assertIn("can't reach it", str(ctx.exception.code))
+
+    def test_logout(self):
+        client.save_login("http://game:8000", "tk_1", "erin", "b")
+        self.assertIn("Logged out (erin on http://game:8000)", self.run_cli("logout"))
+        self.assertIn("weren't logged in", self.run_cli("logout"))
+
+
+class PlayTest(CliTestCase):
+    def test_logged_in_plays_online_as_yourself(self):
+        client.save_login("http://game:8000", "tk_1", "erin", "b")
+        with mock.patch.object(
+            cli.HttpBackend, "me", return_value={"player": "erin", "team": "b", "admin": False}
+        ):
+            with mock.patch.object(cli.tui, "play") as play:
+                cli.main([])
+        backend, team, me = play.call_args.args
+        self.assertEqual((backend.url, backend.token, team, me), ("http://game:8000", "tk_1", "b", "erin"))
+
+    def test_expired_login(self):
+        client.save_login("http://game:8000", "tk_old", "erin", "b")
+        with mock.patch.object(cli.HttpBackend, "me", side_effect=AuthFailed("unknown token")):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main([])
+        self.assertIn("friendslop login http://game:8000 <secret>", str(ctx.exception.code))
+
+    def test_local_options_play_locally_even_when_logged_in(self):
+        client.save_login("http://game:8000", "tk_1", "erin", "b")
+        for argv in (["--local"], ["--team", "b"], ["--no-ap"], ["--db", f"{self.tmp.name}/x.db"]):
+            with (
+                mock.patch.object(cli, "play_local") as local,
+                mock.patch.object(cli, "play_online") as online,
+            ):
+                cli.main(argv)
+            self.assertTrue(local.called and not online.called, argv)
+
+    def test_without_a_login_plays_locally(self):
+        with mock.patch.object(cli, "play_local") as local:
+            cli.main([])
+        self.assertTrue(local.called)
+
+
+if __name__ == "__main__":
+    unittest.main()

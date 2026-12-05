@@ -1,28 +1,42 @@
 """Admin tasks for a game database (the `friendslop-admin` command).
 
+    friendslop-admin create-game --players players.csv [--db friendslop.db] [--force]
+    friendslop-admin reset-secret NAME... | --all | --admin [--db friendslop.db]
     friendslop-admin import friendslop-state.json [--db friendslop.db] [--force]
     friendslop-admin backup [--db friendslop.db] [--dir backups] [--keep 14]
     friendslop-admin restore backups/friendslop-20261207-030000.db [--db friendslop.db]
     friendslop-admin check [--db friendslop.db]
 
-backup works while the game is running. import and restore need the game
+backup and check work while the game is running. The others need the game
 closed (no server or local terminal using it).
+
+players.csv has a header line and one player per line:
+
+    name,team
+    alice,a
+    erin,b
 """
 
 import argparse
+import csv
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import db, storage
+from . import auth, db, storage
+from .game import Game
 from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
+from .rules import BASES
 from .service import GameLocked, lock_game
 
 DB_FILE = Path("friendslop.db")  # in the current directory
 LEGACY_JSON = Path("friendslop-state.json")
 BACKUP_PREFIX = "friendslop-"
+NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,19}$")
+MAX_PER_TEAM = 8  # the design plays 4 against 4
 
 
 class AdminError(Exception):
@@ -39,6 +53,112 @@ def legacy_hint(db_path):
             f"    friendslop-admin import {json_path} --db {db_path}"
         )
     return None
+
+
+def read_roster(csv_path):
+    """{team: [names]} from a players CSV (columns: name, team), in file order."""
+    csv_path = Path(csv_path)
+    if not csv_path.exists():
+        raise AdminError(f"{csv_path} doesn't exist")
+    with csv_path.open(newline="") as f:
+        reader = csv.DictReader(line for line in f if line.strip() and not line.lstrip().startswith("#"))
+        if not reader.fieldnames or {"name", "team"} - {h.strip().lower() for h in reader.fieldnames}:
+            raise AdminError(f"{csv_path}: the first line must be the header 'name,team'")
+        roster: dict[str, list[str]] = {team: [] for team in sorted(BASES)}
+        seen = set()
+        for n, row in enumerate(reader, 2):
+            row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+            name, team = row["name"].lower(), row["team"].lower()
+            if not NAME_PATTERN.match(name):
+                raise AdminError(
+                    f"{csv_path}:{n}: '{row['name']}' isn't a valid name "
+                    "(a lowercase letter, then up to 19 letters, digits, - or _)"
+                )
+            if team not in roster:
+                raise AdminError(
+                    f"{csv_path}:{n}: team must be one of {', '.join(roster)}, not '{row['team']}'"
+                )
+            if name in seen:
+                raise AdminError(f"{csv_path}:{n}: '{name}' is listed twice")
+            seen.add(name)
+            roster[team].append(name)
+    for team, names in roster.items():
+        if not 1 <= len(names) <= MAX_PER_TEAM:
+            raise AdminError(
+                f"{csv_path}: team {team.upper()} needs 1 to {MAX_PER_TEAM} players, not {len(names)}"
+            )
+    return roster
+
+
+def create_game(csv_path, db_path, map_path=SAMPLE_MAP_FILE, force=False, now=None):
+    """Start a new game with the players in csv_path.
+
+    Returns (game, {player: secret}, admin_secret). The secrets exist only in what
+    this returns: the database keeps their hashes.
+    """
+    roster = read_roster(csv_path)
+    db_path = Path(db_path)
+    now = now or datetime.now(UTC)
+    with _game_closed(db_path):
+        store = db.GameStore(db_path)
+        try:
+            if store.has_game() and not force:
+                raise AdminError(
+                    f"{db_path} already has a game; add --force to replace it (and its event log)"
+                )
+            grid, map_items = load_map(Path(map_path))
+            game = Game.new(grid, map_items, roster=roster, now=now)
+            store.create(game, now)
+            secrets = {}
+            for player in game.players:
+                secrets[player] = auth.new_player_secret()
+                store.set_secret(player, auth.digest(secrets[player]))
+            admin_secret = auth.new_admin_secret()
+            store.set_admin_hash(auth.digest(admin_secret))
+            return game, secrets, admin_secret
+        finally:
+            store.close()
+
+
+def reset_secrets(db_path, players=(), everyone=False, admin=False):
+    """Give players (or everyone, or the admin) new secrets. Old secrets stop working and
+    the players' sessions are logged out. Returns {name: secret}, the admin as '(admin)'."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        raise AdminError(f"{db_path} doesn't exist")
+    with _game_closed(db_path):
+        store = db.GameStore(db_path)
+        try:
+            if not store.has_game():
+                raise AdminError(f"{db_path} has no game yet; create one with create-game")
+            known = [r[0] for r in store.conn.execute("SELECT name FROM players ORDER BY team, seat")]
+            names = known if everyone else list(players)
+            unknown = [n for n in names if n not in known]
+            if unknown:
+                raise AdminError(
+                    f"no player called {', '.join(repr(n) for n in unknown)}; players: {', '.join(known)}"
+                )
+            new = {}
+            for name in names:
+                new[name] = auth.new_player_secret()
+                store.set_secret(name, auth.digest(new[name]))
+            if admin:
+                new["(admin)"] = auth.new_admin_secret()
+                store.set_admin_hash(auth.digest(new["(admin)"]))
+            return new
+        finally:
+            store.close()
+
+
+def print_secrets(secrets, teams=None):
+    width = max(len(n) for n in secrets)
+    for name, secret in secrets.items():
+        team = f"  team {teams[name].upper()}" if teams and name in teams else ""
+        print(f"  {name:<{width}}{team}  {secret}")
+    print(
+        "\nThese secrets are shown only once (the database keeps only their hashes). Send each player\n"
+        "their own secret privately; they log in with:  friendslop login <server URL> <secret>"
+    )
 
 
 def import_json(json_path, db_path, map_path=SAMPLE_MAP_FILE, force=False, now=None):
@@ -147,6 +267,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="friendslop-admin", description="Friendslop game database admin.")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("create-game", help="start a new game and print each player's login secret")
+    p.add_argument("--players", required=True, help="CSV with a 'name,team' header and one player per line")
+    p.add_argument("--db", default=str(DB_FILE))
+    p.add_argument("--map", default=str(SAMPLE_MAP_FILE), help="map file to play on")
+    p.add_argument("--force", action="store_true", help="replace a game already in the database")
+
+    p = sub.add_parser("reset-secret", help="give players (or the admin) new secrets; old ones stop working")
+    p.add_argument("players", nargs="*", help="player names")
+    p.add_argument("--all", action="store_true", help="every player")
+    p.add_argument("--admin", action="store_true", help="the admin secret")
+    p.add_argument("--db", default=str(DB_FILE))
+
     p = sub.add_parser("import", help="load an old friendslop-state.json save into the database")
     p.add_argument("json", help="the JSON save to import")
     p.add_argument("--db", default=str(DB_FILE))
@@ -167,9 +299,21 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "import":
+        if args.command == "create-game":
+            game, secrets, admin_secret = create_game(args.players, args.db, args.map, force=args.force)
+            print(f"Created a new game in {args.db} with {len(game.players)} players. Login secrets:\n")
+            print_secrets({**secrets, "(admin)": admin_secret}, game.team_of)
+        elif args.command == "reset-secret":
+            if not (args.players or args.all or args.admin):
+                parser.error("name the players, or use --all or --admin")
+            new = reset_secrets(args.db, args.players, everyone=args.all, admin=args.admin)
+            print("New secrets (the old ones no longer work, and these players are logged out):\n")
+            print_secrets(new)
+        elif args.command == "import":
             game = import_json(args.json, args.db, args.map, force=args.force)
             print(f"Imported {args.json} into {args.db}: day {game.day}, {len(game.players)} players.")
+            print("Nobody can log in to it over the server yet: give everyone secrets with")
+            print(f"    friendslop-admin reset-secret --all --admin --db {args.db}")
         elif args.command == "backup":
             print(f"Backed up {args.db} to {backup(args.db, args.dir, args.keep)}")
         elif args.command == "restore":
