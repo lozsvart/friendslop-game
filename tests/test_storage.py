@@ -33,6 +33,11 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(loaded.carrying["bob"]["weight"], 3)
         self.assertTrue(loaded.ap_enabled)
 
+    def test_save_leaves_no_temporary_file(self):
+        storage.save(new_game(), self.path)
+        storage.save(new_game(), self.path)  # overwriting works too
+        self.assertEqual([p.name for p in Path(self.tmp.name).iterdir()], ["state.json"])
+
     def test_ap_setting_comes_from_the_caller_not_the_file(self):
         storage.save(new_game(), self.path)
         self.assertFalse(self.load(ap_enabled=False).ap_enabled)

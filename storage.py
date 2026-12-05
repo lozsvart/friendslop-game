@@ -1,6 +1,7 @@
 """Saving and loading a game as JSON. Older save formats still load."""
 
 import json
+import os
 
 from game import Game
 from rules import AP_PER_DAY, make_item
@@ -55,7 +56,10 @@ def from_dict(raw, grid, map_items, ap_enabled=True):
 
 
 def save(game, path):
-    path.write_text(json.dumps(to_dict(game)))
+    """Write the save atomically, so a reader (e.g. server.py) never sees half a file."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(to_dict(game)))
+    os.replace(tmp, path)
 
 
 def load(path, grid, map_items, ap_enabled=True):

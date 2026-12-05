@@ -1,2 +1,4 @@
 friendslop-state.json
 __pycache__/
+.venv/
+*.tmp

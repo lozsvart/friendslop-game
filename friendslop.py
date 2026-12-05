@@ -44,9 +44,16 @@ Code layout:
     text.py       messages for players
     commands.py   parsing ':' commands
     tui.py        the curses terminal UI
+    views.py      read-only views of the game for one team (used by the API)
+    server.py     read-only REST API (Flask)
     friendslop.py this entry point
 
-Tests: python3 -m unittest
+REST API (needs Flask; the terminal game doesn't):
+    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+    .venv/bin/python server.py          # http://127.0.0.1:8000
+    GET /teams/a/map                    # team A's view: '?' marks unseen tiles
+
+Tests: python3 -m unittest   (use .venv/bin/python to include the API tests)
 """
 
 import argparse
