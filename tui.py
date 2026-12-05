@@ -1,12 +1,21 @@
-"""The curses terminal UI: drawing the map and turning keys into game actions."""
+"""The curses terminal UI.
+
+The UI talks to a backend: either a local service.GameService or a
+client.HttpBackend connected to server.py. Both offer view(team), events(since),
+move(player, steps) and command(player, line), and both return the same dicts,
+so this module draws only from that data and never touches a Game directly.
+While no key is pressed, it polls for events so changes made by other clients
+(REST calls, other terminals) show up straight away.
+"""
 
 import curses
-from collections import Counter
 
-import text
-from commands import CommandError, run_command
-from game import ActionRefused
-from rules import OBSTACLES, RELICS_TO_WIN, SIZE
+from client import BackendUnavailable
+from rules import ITEM_TYPES, OBSTACLES, TERRAIN_NAMES
+from views import UNSEEN
+
+TEAM = "a"
+POLL_MS = 300
 
 # Movement keys -> rules.DIRECTIONS names.
 KEYS = {
@@ -20,58 +29,205 @@ ESC = 27
 C_PLAINS, C_ROUGH, C_RIVER, C_WALL, C_CHASM, C_BASE, C_ITEM, C_PLAYER, C_ACTIVE = range(1, 10)
 
 
-def play(game, save):
-    """Run the UI until the player quits. save() is called after every successful action."""
+# --- session: what the terminal knows about the game ------------------------
+
+class Session:
+    """The latest view of the game plus the message line, kept up to date from a backend."""
+
+    def __init__(self, backend):
+        self.backend = backend
+        self.view = backend.view(TEAM)
+        self.version = self.view["version"]  # last event seen
+        self.names = [p["name"] for p in self.view["players"]]
+        self.active = self.names[0]
+        self.message = f"{self.active}'s turn. Explore!"
+        self.online = True
+
+    def switch(self, step):
+        self.active = self.names[(self.names.index(self.active) + step) % len(self.names)]
+        self.message = f"Switched to {self.active}."
+
+    def move(self, direction):
+        self._act(lambda: self.backend.move(self.active, [direction]))
+
+    def command(self, line):
+        self._act(lambda: self.backend.command(self.active, line))
+
+    def poll(self):
+        """Check for changes by other clients. Returns True if the screen needs redrawing."""
+        try:
+            changes = self.backend.events(self.version)
+        except BackendUnavailable:
+            if self.online:
+                self.online = False
+                self.message = "Server unreachable, retrying..."
+                return True
+            return False
+        if not self.online:
+            self.online = True
+            self.message = "Reconnected."
+        elif changes["version"] == self.version:
+            return False
+        if changes["version"] < self.version:  # the server restarted
+            self.message = "The server restarted; showing its game."
+        others = [e for e in changes["events"] if e["client"] != self.backend.client_id]
+        if others:
+            self.message = format_events(others)
+        self.version = changes["version"]
+        self._reload()
+        return True
+
+    def _act(self, call):
+        try:
+            result = call()
+        except BackendUnavailable as e:
+            self.online = False
+            self.message = f"Server unreachable: {e}"
+            return
+        self.message = action_message(result)
+        self._reload()
+
+    def _reload(self):
+        try:
+            self.view = self.backend.view(TEAM)
+        except BackendUnavailable:
+            self.online = False
+
+
+def action_message(result):
+    """The message line for a backend action result."""
+    if "messages" in result:  # a move
+        parts = list(result["messages"])
+        if result.get("stopped"):
+            parts.append(result["stopped"])
+        return " ".join(parts)
+    if result.get("ok"):
+        return result.get("message", "")
+    return result.get("error", "")
+
+
+def format_events(events):
+    """'[api] bob moved to (1, 1).' for the newest event from another client."""
+    last = events[-1]
+    text = f"[{last['client']}] {last['message']}"
+    if len(events) > 1:
+        text += f"  (+{len(events) - 1} earlier)"
+    return text
+
+
+# --- text derived from a view ------------------------------------------------
+
+def tile_at(view, pos):
+    return view["terrain"][pos[1]][pos[0]]
+
+
+def item_at(view, pos):
+    return next((i for i in view["items"] if (i["x"], i["y"]) == tuple(pos)), None)
+
+
+def describe(view, pos):
+    """What's at a tile, e.g. 'forest, satchel here'."""
+    sym = tile_at(view, pos)
+    text = TERRAIN_NAMES.get(sym, OBSTACLES.get(sym, "unseen" if sym == UNSEEN else sym))
+    item = item_at(view, pos)
+    if item:
+        text += f", {item['name']} here"
+    return text
+
+
+def player_line(view, i, player, active):
+    pos = (player["x"], player["y"])
+    marker = ">" if player["name"] == active else " "
+    held = player["carrying"]
+    held = f"{held['name']} (w{held['weight']})" if held else "-"
+    ap = f"AP {player['ap']:2d}  " if view["ap_enabled"] else ""
+    return (f"{marker} {i + 1} {player['name']:6s} {str(pos):9s} {ap}"
+            f"carrying: {held:12s} {describe(view, pos)}")
+
+
+def status_line(view):
+    """Bottom line: day, relics, AP cap, vision, deliveries."""
+    ap = f"AP cap {view['ap_cap']}" if view["ap_enabled"] else "AP off"
+    relics = view["relics"]
+    won = "  TEAM A WON!" if relics["won"] else ""
+    line = (f"Day {view['day']}  Relics {relics['delivered']}/{relics['to_win']}{won}  "
+            f"{ap}  Vision {view['vision_radius']}")
+    if view["delivered"]:
+        counts = {}
+        for name in view["delivered"]:
+            counts[name] = counts.get(name, 0) + 1
+        delivered = ", ".join(n if c == 1 else f"{c}x {n}" for n, c in counts.items())
+        crossable = ", ".join(o + "s" for o in view["can_cross"]) or "-"
+        line += f"  Delivered: {delivered}.  Can cross: {crossable}."
+    return line
+
+
+# --- curses ------------------------------------------------------------------
+
+def play(backend):
+    """Run the UI until the player quits."""
     if hasattr(curses, "set_escdelay"):
         curses.set_escdelay(25)
     try:
-        curses.wrapper(run, game, save)
+        curses.wrapper(run, Session(backend))
     except KeyboardInterrupt:
         pass
 
 
-def perform(action, save):
-    """Run action(); save if it succeeded. Returns the message to show."""
-    try:
-        result = action()
-    except ActionRefused as e:
-        return text.message(e)
-    except CommandError as e:
-        return str(e)
-    if result is None:  # empty command line
-        return ""
-    save()
-    return text.message(result)
-
-
-def run(scr, game, save):
+def run(scr, session):
     curses.curs_set(0)
     setup_colors()
-    names = list(game.players)
-    active = names[0]
-    message = f"{active}'s turn. Explore!"
-
+    scr.timeout(POLL_MS)
+    redraw = True
     while True:
-        draw(scr, game, active, message)
+        if redraw:
+            draw(scr, session)
         key = scr.getch()
+        if key == -1:  # no key pressed: look for changes from other clients
+            redraw = session.poll()
+            continue
+        redraw = True
         if key in (ESC, 3):  # Esc or Ctrl-C
             return
-        if key == TAB or key == curses.KEY_BTAB:
-            step = -1 if key == curses.KEY_BTAB else 1
-            active = names[(names.index(active) + step) % len(names)]
-            message = f"Switched to {active}."
+        if key in (TAB, curses.KEY_BTAB):
+            session.switch(-1 if key == curses.KEY_BTAB else 1)
             continue
         if key == curses.KEY_RESIZE:
             continue
         ch = chr(key).lower() if 0 <= key < 256 else ""
         if ch == ":":
-            line = read_command(scr, game, active)
+            line = read_command(scr, session)
             if line is None:
-                message = ""
+                session.message = ""
             else:
-                message = perform(lambda: run_command(game, active, line), save)
+                session.command(line)
         elif ch in KEYS:
-            message = perform(lambda: game.move(active, KEYS[ch]), save)
+            session.move(KEYS[ch])
+
+
+def read_command(scr, session):
+    """Vim-style command line. Returns the typed text, or None if cancelled.
+
+    Other clients' changes keep redrawing the map while the player types.
+    """
+    typed = ""
+    while True:
+        draw(scr, session, prompt=typed)
+        try:
+            key = scr.get_wch()
+        except curses.error:  # timeout: no key pressed
+            session.poll()
+            continue
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            return typed
+        if key == "\x1b":
+            return None
+        if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+            if not typed:  # backspace on an empty line leaves command mode, like vim
+                return None
+            typed = typed[:-1]
+        elif isinstance(key, str) and key.isprintable():
+            typed += key
 
 
 def setup_colors():
@@ -113,48 +269,27 @@ def tile_attr(sym):
     return attr | (curses.A_DIM if sym == "." else 0)
 
 
-def status_line(game):
-    """Bottom line: day, relics, AP cap, vision, deliveries."""
-    ap = f"AP cap {game.ap_cap}" if game.ap_enabled else "AP off"
-    relics = f"Relics {game.relics_delivered}/{RELICS_TO_WIN}" + ("  TEAM A WON!" if game.won else "")
-    line = f"Day {game.day}  {relics}  {ap}  Vision {game.vision_radius}"
-    if game.delivered:
-        counts = Counter(game.delivered)
-        delivered = ", ".join(n if c == 1 else f"{c}x {n}" for n, c in counts.items())
-        crossable = ", ".join(OBSTACLES[o] + "s" for o in sorted(game.unlocked)) or "-"
-        line += f"  Delivered: {delivered}.  Can cross: {crossable}."
-    return line
-
-
-def player_line(game, i, name, active):
-    pos = game.players[name]
-    marker = ">" if name == active else " "
-    item = game.carrying.get(name)
-    held = f"{item['name']} (w{item['weight']})" if item else "-"
-    ap = f"AP {game.ap[name]:2d}  " if game.ap_enabled else ""
-    return (f"{marker} {i + 1} {name:6s} {str(pos):9s} {ap}"
-            f"carrying: {held:12s} {text.describe(game, pos)}")
-
-
-def draw(scr, game, active, message, prompt=None):
+def draw(scr, session, prompt=None):
+    view, active = session.view, session.active
+    size = view["size"]
     scr.erase()
-    names = list(game.players)
-    need_h, need_w = SIZE + 9, SIZE * 2 + 4
+    need_h, need_w = size + 9, size * 2 + 4
     h, w = scr.getmaxyx()
     if h < need_h or w < need_w:
         scr.addstr(0, 0, f"Make the terminal at least {need_w}x{need_h} (now {w}x{h}).")
         scr.refresh()
         return
 
-    # column header
-    scr.addstr(0, 4, " ".join(str(x % 10) for x in range(SIZE)), curses.A_DIM)
+    scr.addstr(0, 4, " ".join(str(x % 10) for x in range(size)), curses.A_DIM)
+    names = [p["name"] for p in view["players"]]
     occupants = {}
-    for i, name in enumerate(names):
-        occupants.setdefault(game.players[name], []).append(i)
+    for i, p in enumerate(view["players"]):
+        occupants.setdefault((p["x"], p["y"]), []).append(i)
+    items = {(i["x"], i["y"]): ITEM_TYPES[i["name"]][0] for i in view["items"]}
 
-    for y in range(SIZE):
+    for y in range(size):
         scr.addstr(y + 1, 0, f"{y:2d}", curses.A_DIM)
-        for x in range(SIZE):
+        for x in range(size):
             col = 4 + x * 2
             here = occupants.get((x, y))
             if here:
@@ -162,45 +297,27 @@ def draw(scr, game, active, message, prompt=None):
                 pid = C_ACTIVE if names.index(active) in here else C_PLAYER
                 attr = (curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE)
                 scr.addstr(y + 1, col, label, attr | curses.A_BOLD)
-            elif (x, y) in game.seen:
-                item = game.items.get((x, y))
-                sym = item["sym"] if item else game.grid[y][x]
-                scr.addstr(y + 1, col, sym, tile_attr(sym))
+            else:
+                sym = items.get((x, y), view["terrain"][y][x])
+                if sym != UNSEEN:
+                    scr.addstr(y + 1, col, sym, tile_attr(sym))
 
-    row = SIZE + 2
-    for i, name in enumerate(names):
-        attr = curses.A_BOLD if name == active else 0
-        scr.addstr(row + i, 0, player_line(game, i, name, active)[: w - 1], attr)
+    row = size + 2
+    for i, p in enumerate(view["players"]):
+        attr = curses.A_BOLD if p["name"] == active else 0
+        scr.addstr(row + i, 0, player_line(view, i, p, active)[: w - 1], attr)
     row += len(names) + 1
     if prompt is not None:
         scr.addstr(row, 0, (":" + prompt)[: w - 1])
         curses.curs_set(1)
     else:
-        scr.addstr(row, 0, message[: w - 1])
+        scr.addstr(row, 0, session.message[: w - 1])
         curses.curs_set(0)
     scr.addstr(row + 1, 0, "wasd move  qezc diagonal  Tab switch  : command  Esc quit",
                curses.A_DIM)
     scr.addstr(row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items",
                curses.A_DIM)
-    scr.addstr(row + 3, 0, status_line(game)[: w - 1])
+    scr.addstr(row + 3, 0, status_line(view)[: w - 1])
     if prompt is not None:
         scr.move(row, min(len(prompt) + 1, w - 1))
     scr.refresh()
-
-
-def read_command(scr, game, active):
-    """Vim-style command line. Returns the typed text, or None if cancelled."""
-    typed = ""
-    while True:
-        draw(scr, game, active, "", prompt=typed)
-        key = scr.get_wch()
-        if key in ("\n", "\r", curses.KEY_ENTER):
-            return typed
-        if key == "\x1b":
-            return None
-        if key in ("\x7f", "\b", curses.KEY_BACKSPACE):
-            if not typed:  # backspace on an empty line leaves command mode, like vim
-                return None
-            typed = typed[:-1]
-        elif isinstance(key, str) and key.isprintable():
-            typed += key

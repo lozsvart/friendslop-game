@@ -4,6 +4,11 @@
     python3 friendslop.py          # continue the saved game (or start one)
     python3 friendslop.py --new    # start over at base A
     python3 friendslop.py --no-ap  # play without action points (nothing costs AP)
+    python3 friendslop.py --server http://127.0.0.1:8000   # play a game that server.py runs
+
+Without --server the terminal runs the game itself (local mode). With --server
+the server owns the game and the terminal is one of its clients: changes made
+through the REST API or other terminals show up within a fraction of a second.
 
 Keys:
     w a s d     move up / left / down / right
@@ -43,15 +48,17 @@ Code layout:
     storage.py    saving and loading the game as JSON
     text.py       messages for players
     commands.py   parsing ':' commands
-    tui.py        the curses terminal UI
-    views.py      read-only views of the game for one team (used by the API)
-    server.py     read-only REST API (Flask)
+    views.py      read-only views of the game for one team
+    service.py    the single owner of a running game: locking, saving, event log
+    server.py     REST API over service.py (Flask)
+    client.py     HTTP client for server.py (standard library only)
+    tui.py        the curses terminal UI; draws from views, local or over HTTP
     friendslop.py this entry point
 
 REST API (needs Flask; the terminal game doesn't):
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-    .venv/bin/python server.py          # http://127.0.0.1:8000
-    GET /teams/a/map                    # team A's view: '?' marks unseen tiles
+    .venv/bin/python server.py [--new] [--no-ap]    # http://127.0.0.1:8000
+    See server.py for the endpoints (map, events, move, pick, drop, throw, turn).
 
 Tests: python3 -m unittest   (use .venv/bin/python to include the API tests)
 """
@@ -60,10 +67,10 @@ import argparse
 import sys
 from pathlib import Path
 
-import storage
 import tui
-from game import Game
+from client import BackendUnavailable, HttpBackend
 from mapfile import MapError, load_map
+from service import GameLocked, GameService
 
 HERE = Path(__file__).resolve().parent
 MAP_FILE = HERE / "sample-map.txt"
@@ -71,28 +78,33 @@ STATE_FILE = HERE / "friendslop-state.json"
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Friendslop movement prototype.")
-    parser.add_argument("--new", action="store_true", help="start a new game at base A")
+    parser = argparse.ArgumentParser(description="Friendslop terminal game.")
+    parser.add_argument("--server", metavar="URL", help="connect to a running server.py")
+    parser.add_argument("--new", action="store_true", help="local mode: start a new game at base A")
     parser.add_argument("--no-ap", action="store_true",
-                        help="turn off action points: every action is free")
+                        help="local mode: turn off action points, every action is free")
     args = parser.parse_args(argv)
+
+    if args.server:
+        if args.new or args.no_ap:
+            parser.error("--new and --no-ap are server options when using --server")
+        backend = HttpBackend(args.server)
+        try:
+            backend.view(tui.TEAM)
+        except BackendUnavailable as e:
+            sys.exit(str(e))
+        tui.play(backend)
+        return
 
     try:
         grid, map_items = load_map(MAP_FILE)
-    except MapError as e:
+        service = GameService(STATE_FILE, grid, map_items, ap_enabled=not args.no_ap, new=args.new)
+    except (MapError, GameLocked) as e:
         sys.exit(str(e))
-    ap_enabled = not args.no_ap
-    if args.new or not STATE_FILE.exists():
-        game = Game.new(grid, map_items, ap_enabled=ap_enabled)
-    else:
-        game = storage.load(STATE_FILE, grid, map_items, ap_enabled=ap_enabled)
-
-    def save():
-        storage.save(game, STATE_FILE)
-
-    save()
-    tui.play(game, save)
-    save()
+    try:
+        tui.play(service)
+    finally:
+        service.close()
     print("Game saved. Run again to continue, or with --new to start over.")
 
 
