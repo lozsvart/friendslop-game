@@ -12,9 +12,12 @@ Keys:
     Esc         save and quit (the game is also saved after every action)
 
 Commands:
-    :pick       pick up the item on the character's tile (one item at a time)
+    :pick           pick up the item on the character's tile (one item at a time)
+    :drop           drop the carried item on the character's tile
+    :throw [who]    throw the carried item to a teammate (name or number) within
+                    7 - weight king-moves; with two players, 'who' can be left out
 
-Not in this prototype: AP, item effects, keys, throwing, stealing, team B.
+Not in this prototype: AP, item effects, delivery, keys, stealing, team B.
 """
 
 import argparse
@@ -49,6 +52,26 @@ NAMED_ITEMS = {**_NAMED_ITEMS,
 
 def item_name(pos, sym):
     return NAMED_ITEMS.get(pos) if sym == "*" and pos in NAMED_ITEMS else ITEM_KINDS[sym]
+
+
+# Weights from the design doc; the doc doesn't give the other items' weights yet.
+ITEM_WEIGHTS = {"rope": 1, "pickaxe": 2, "bridge kit": 2, "relic": 3}
+DEFAULT_WEIGHT = 1
+MAX_THROW = 7
+
+
+def make_item(pos, sym):
+    """An item is a small dict so it can move between tiles and players."""
+    name = item_name(pos, sym)
+    return {"sym": sym, "name": name, "weight": ITEM_WEIGHTS.get(name, DEFAULT_WEIGHT)}
+
+
+def throw_range(item):
+    return MAX_THROW - item["weight"]
+
+
+def king_distance(a, b):
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 # y grows downward, so "up" is -1.
 KEYS = {
@@ -111,7 +134,7 @@ def describe(game, pos):
     sym = game.grid[pos[1]][pos[0]]
     text = TERRAIN_NAMES.get(sym, sym)
     if pos in game.items:
-        text += f", {item_name(pos, game.items[pos])} here"
+        text += f", {game.items[pos]['name']} here"
     return text
 
 
@@ -126,22 +149,35 @@ class Game:
             self.players = {p: BASE_A for p in PLAYERS}
             self.seen = set()
             reveal(self.seen, BASE_A)
-            self.items = dict(map_items)          # (x, y) -> symbol, items lying on the map
-            self.carrying = {p: None for p in PLAYERS}  # name -> item name or None
+            # (x, y) -> item lying on the map; one item per tile
+            self.items = {pos: make_item(pos, s) for pos, s in map_items.items()}
+            self.carrying = {p: None for p in PLAYERS}  # player -> item or None
             return
         raw = json.loads(STATE_FILE.read_text())
         self.players = {p: tuple(xy) for p, xy in raw["players"].items()}
         self.seen = {tuple(xy) for xy in raw["seen"]}
-        # Saves from before items existed: start with every item in place.
-        self.items = ({(x, y): s for x, y, s in raw["items"]} if "items" in raw
-                      else dict(map_items))
-        self.carrying = raw.get("carrying", {p: None for p in self.players})
+        if "items" not in raw:  # save from before items existed: all items in place
+            raw["items"] = [[x, y, s] for (x, y), s in map_items.items()]
+        self.items = {}
+        for entry in raw["items"]:
+            if isinstance(entry, list):  # older save: [x, y, symbol]
+                x, y, s = entry
+                self.items[(x, y)] = make_item((x, y), s)
+            else:
+                self.items[(entry["x"], entry["y"])] = {k: entry[k] for k in ("sym", "name", "weight")}
+        self.carrying = {}
+        for p in self.players:
+            held = raw.get("carrying", {}).get(p)
+            if isinstance(held, str):  # older save stored only the name
+                sym = next((s for s, n in ITEM_KINDS.items() if n == held), "*")
+                held = {"sym": sym, "name": held, "weight": ITEM_WEIGHTS.get(held, DEFAULT_WEIGHT)}
+            self.carrying[p] = held
 
     def save(self):
         STATE_FILE.write_text(json.dumps({
             "players": {p: list(xy) for p, xy in self.players.items()},
             "seen": sorted(list(xy) for xy in self.seen),
-            "items": sorted([x, y, s] for (x, y), s in self.items.items()),
+            "items": [{"x": x, "y": y, **item} for (x, y), item in sorted(self.items.items())],
             "carrying": self.carrying,
         }))
 
@@ -154,14 +190,65 @@ def cmd_pick(game, player, args):
     if pos not in game.items:
         return f"{player}: there is nothing to pick up here."
     if held:
-        return f"{player} is already carrying a {held}. One item at a time."
-    name = item_name(pos, game.items.pop(pos))
-    game.carrying[player] = name
+        return f"{player} is already carrying a {held['name']}. One item at a time."
+    item = game.items.pop(pos)
+    game.carrying[player] = item
     game.save()
-    return f"{player} picked up the {name}."
+    return f"{player} picked up the {item['name']}."
 
 
-COMMANDS = {"pick": cmd_pick}
+def cmd_drop(game, player, args):
+    pos = game.players[player]
+    held = game.carrying.get(player)
+    if not held:
+        return f"{player} isn't carrying anything."
+    if pos in game.items:
+        return f"There is already a {game.items[pos]['name']} here. Only one item per tile."
+    game.items[pos] = held
+    game.carrying[player] = None
+    game.save()
+    return f"{player} dropped the {held['name']} at {pos}."
+
+
+def find_teammate(game, player, args):
+    """Resolve the throw target from a name, a number, or (with 2 players) nothing."""
+    names = list(game.players)
+    others = [n for n in names if n != player]
+    if not args:
+        if len(others) == 1:
+            return others[0], None
+        return None, f"Throw to whom? :throw <{'|'.join(others)}>"
+    who = args[0].lower()
+    if who.isdigit() and 1 <= int(who) <= len(names):
+        who = names[int(who) - 1]
+    if who not in names:
+        return None, f"No player called '{args[0]}'. Players: {', '.join(names)}"
+    if who == player:
+        return None, f"{player} can't throw to themselves."
+    return who, None
+
+
+def cmd_throw(game, player, args):
+    held = game.carrying.get(player)
+    if not held:
+        return f"{player} isn't carrying anything to throw."
+    target, error = find_teammate(game, player, args)
+    if error:
+        return error
+    dist = king_distance(game.players[player], game.players[target])
+    reach = throw_range(held)
+    if dist > reach:
+        return (f"{target} is {dist} tiles away; a {held['name']} (weight {held['weight']}) "
+                f"only flies {reach}.")
+    if game.carrying.get(target):
+        return f"The throw fails: {target} is already carrying a {game.carrying[target]['name']}."
+    game.carrying[target] = held
+    game.carrying[player] = None
+    game.save()
+    return f"{player} threw the {held['name']} {dist} tiles to {target}, who caught it."
+
+
+COMMANDS = {"pick": cmd_pick, "drop": cmd_drop, "throw": cmd_throw}
 
 
 def run_command(game, player, line):
@@ -246,7 +333,8 @@ def draw(scr, game, active, message, prompt=None):
                 attr = (curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE)
                 scr.addstr(y + 1, col, label, attr | curses.A_BOLD)
             elif (x, y) in game.seen:
-                sym = game.items.get((x, y), game.grid[y][x])
+                item = game.items.get((x, y))
+                sym = item["sym"] if item else game.grid[y][x]
                 scr.addstr(y + 1, col, sym, tile_attr(sym))
 
     row = SIZE + 2
@@ -254,7 +342,8 @@ def draw(scr, game, active, message, prompt=None):
         pos = game.players[name]
         marker = ">" if name == active else " "
         attr = curses.A_BOLD if name == active else 0
-        held = game.carrying.get(name) or "-"
+        item = game.carrying.get(name)
+        held = f"{item['name']} (w{item['weight']})" if item else "-"
         line = f"{marker} {i + 1} {name:6s} {str(pos):9s} carrying: {held:12s} {describe(game, pos)}"
         scr.addstr(row + i, 0, line[: w - 1], attr)
     row += len(names) + 1
@@ -324,7 +413,7 @@ def run(scr, game):
                 game.save()
                 message = f"{active} moved to {pos}."
                 if pos in game.items:
-                    message += f" There is a {item_name(pos, game.items[pos])} here (:pick)."
+                    message += f" There is a {game.items[pos]['name']} here (:pick)."
 
 
 def main(argv=None):
