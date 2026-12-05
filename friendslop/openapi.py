@@ -120,6 +120,18 @@ def spec():
                     "responses": {"200": {"description": "The OpenAPI document"}},
                 }
             },
+            "/v1/docs": {
+                "get": {
+                    "summary": "This document as a web page (Swagger UI); no login needed",
+                    "responses": {"200": {"description": "HTML", "content": {"text/html": {}}}},
+                }
+            },
+            "/docs": {
+                "get": {
+                    "summary": "Redirects to /v1/docs",
+                    "responses": {"302": {"description": "To /v1/docs"}},
+                }
+            },
             "/v1/auth": {
                 "post": {
                     "summary": "Log in: trade a player secret for a session token",

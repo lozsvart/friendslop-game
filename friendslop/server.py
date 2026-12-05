@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, g, jsonify, redirect, request
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -28,6 +28,7 @@ from . import api
 from .admin import default_db, legacy_hint
 from .auth import Forbidden, NotAuthenticated, digest
 from .db import SchemaTooNew
+from .docs_page import CONTENT_SECURITY_POLICY, HTML
 from .game import UnknownPlayer
 from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
 from .openapi import APP_VERSION, spec
@@ -154,7 +155,7 @@ def create_app(service, limits=None, proxies=0):
 
     @app.before_request
     def rate_limit():
-        if request.path in ("/healthz", "/v1/openapi.json"):
+        if request.path in ("/healthz", "/v1/openapi.json", "/v1/docs", "/docs"):
             return None
         address = request.remote_addr or "unknown"
         if request.path == "/v1/auth":
@@ -255,6 +256,19 @@ def create_app(service, limits=None, proxies=0):
             "game_version": health["version"],
         }
         return jsonify(body), 200 if health["ok"] else 503
+
+    @app.get("/v1/docs")
+    def get_docs():
+        """The spec as a web page (Swagger UI)."""
+        return (
+            HTML,
+            200,
+            {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CONTENT_SECURITY_POLICY},
+        )
+
+    @app.get("/docs")
+    def get_docs_redirect():
+        return redirect("/v1/docs", 302)
 
     @app.get("/v1/openapi.json")
     def get_openapi():

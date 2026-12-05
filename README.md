@@ -119,8 +119,8 @@ uv run friendslop-server [--host 127.0.0.1] [--port 8000] [--db PATH] [--no-ap]
 
 The server owns the game: it keeps it in memory, saves after every change, and terminals connect to it as clients (`friendslop login …`). The server doesn't create games; `friendslop-admin create-game` does (see [Running a game](#running-a-game)).
 
-**The reference is the OpenAPI spec**, served by the running server at **`/v1/openapi.json`** (OpenAPI 3.1). It describes every endpoint with its parameters, request bodies, responses and errors. Paste it into any OpenAPI viewer, or generate a client from it. The tests check real responses against it, so it stays accurate. In short:
-- **Unversioned:** `GET /healthz` (no login: app version, schema version, game version).
+**The reference is the OpenAPI spec**, served by the running server at **`/v1/openapi.json`** (OpenAPI 3.1). Read it as a web page at **`/v1/docs`** (or just `/docs`), where "Authorize" takes a token or the admin secret so you can try requests from the browser. It describes every endpoint with its parameters, request bodies, responses and errors; you can also generate a client from it. The tests check real responses against it, so it stays accurate. In short:
+- **Unversioned:** `GET /healthz` (no login: app version, schema version, game version), and `GET /docs`, which redirects to `/v1/docs`.
 - **Logging in:** `POST /v1/auth` (`{"secret": "ps_…"}` gives a token) and `GET /v1/me`.
 - **Reading the game:** `GET /v1/scoreboard`, `GET /v1/teams/{team}/map`, and `GET /v1/events?since=N&limit=M`, which is paged: follow `next_since` while `more` is true.
 - **Acting:** `POST /v1/players/{name}/move|pick|drop|throw|command`, and `POST /v1/turn` (admin only).

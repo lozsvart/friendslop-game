@@ -284,3 +284,38 @@ class RateLimiterTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DocsPageTest(ApiTestCase):
+    def test_docs_page(self):
+        from friendslop.docs_page import SWAGGER_UI_VERSION
+
+        response = self.client.get("/v1/docs")
+        self.assertEqual((response.status_code, response.mimetype), (200, "text/html"))
+        page = response.get_data(as_text=True)
+        self.assertIn('url: "/v1/openapi.json"', page)
+        self.assertIn(f"swagger-ui-dist@{SWAGGER_UI_VERSION}/swagger-ui-bundle.js", page)
+        self.assertEqual(page.count('integrity="sha384-'), 2)  # the CDN files are pinned by hash
+
+    def test_content_security_policy_allows_only_the_pinned_files_and_the_start_script(self):
+        import base64
+        import hashlib
+        import re
+
+        response = self.client.get("/v1/docs")
+        policy = response.headers["Content-Security-Policy"]
+        self.assertIn("default-src 'none'", policy)
+        self.assertIn("connect-src 'self'", policy)
+        inline = re.search(r"<script>(.*?)</script>", response.get_data(as_text=True), re.S).group(1)
+        digest = base64.b64encode(hashlib.sha256(inline.encode()).digest()).decode()
+        self.assertIn(f"'sha256-{digest}'", policy)  # the inline script is allowed exactly as it is
+
+    def test_short_address_redirects(self):
+        response = self.client.get("/docs")
+        self.assertEqual((response.status_code, response.headers["Location"]), (302, "/v1/docs"))
+
+    def test_needs_no_login_and_is_not_rate_limited(self):
+        from friendslop.server import Limits, create_app
+
+        client = create_app(self.service, Limits(burst=1, per_second=0.001)).test_client()
+        self.assertEqual({client.get("/v1/docs").status_code for _ in range(5)}, {200})

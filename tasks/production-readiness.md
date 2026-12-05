@@ -164,6 +164,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - The spec is OpenAPI 3.1, built in `friendslop/openapi.py` from the pydantic models.
   - The tests validate it with `openapi-spec-validator`, check that every route is documented, and check real responses against its schemas.
   - The README's endpoint table is replaced by a short summary and a pointer to the spec.
+  - Later addition: the spec is also a web page at `/v1/docs` (Swagger UI, loaded from a pinned CDN version with integrity hashes and a strict Content-Security-Policy).
 - [ ] **New endpoints:**
   - [x] `GET /v1/me`, `GET /v1/scoreboard`. The scoreboard shows relics and items delivered per team, plus the winner; any logged-in player can see it.
   - [ ] `POST /v1/steal`, `/guard`, `/build`: **not done**. The game rules don't exist yet (Phase 1.3–1.4); add the endpoints with them.
