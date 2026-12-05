@@ -1,0 +1,143 @@
+# Plan: from prototype to a production-ready Friendslop
+
+## Context
+The user asked what is missing before the game can run "for real": coworkers playing a two-week game, a few minutes a day, over the internet (design doc v0.4, `friendslop-game-design.md`).
+
+Today it is a solid prototype:
+- About 3,000 lines of Python with 165 unit tests.
+- Clean layers: `rules` / `game` / `service` / `server` / `client` / `tui`.
+- A Flask REST API that owns the game in memory, saved to a JSON file.
+- A vim-style terminal client that follows changes live.
+
+But it only implements part of the design. It also runs as a single-user localhost tool: no authentication, no deployment, Flask's development server, and Python 3.9, which is past end of life.
+
+This plan lists the gaps and orders the work into phases. Each phase ends with something playable and tested.
+
+## What is missing
+
+### A. Gameplay (design doc vs. prototype)
+| Design doc | Prototype today |
+|---|---|
+| 2 teams × 4 players, bases at (0,0) and (24,24) | team A only, 2 players (`rules.PLAYERS`, `BASE_A`) |
+| Per-team fog of war, unlocks, deliveries, AP | single team state in `game.Game` |
+| 20 AP/day, reset at 06:00 Europe/Budapest, computed lazily | manual `:turn` (`Game.end_day`) |
+| Stealing: tile control, base sanctuary (2 tiles), 24 h per-item cooldown, 3 AP | — |
+| Guard (2 AP, presence bonus), outposts (10 AP, +1 to contest) | — |
+| Deadline ~14 days, tie-break on total items | — (only the 4-relic win) |
+| Bonuses such as −1 item weight / outpost discount; boots and toolkit effects | boots/toolkit do nothing; non-key weights guessed as 1 |
+| Seeded, mirrored map generation | one hand-made `sample-map.txt` |
+| Events feed, scoreboard, team chat and markers | events in memory only (lost on restart); no scoreboard, chat or markers |
+| Vision radius (open question) | 2, plus lenses |
+| Several items per tile? | one item per tile (prototype simplification) |
+
+### B. Platform and operations
+- **Identity and auth:**
+  - No `POST /auth` or player tokens; anyone can move anyone.
+  - Players control both characters; in the design each person controls one player.
+  - Team views aren't access-controlled.
+- **Persistence:**
+  - The JSON save is rewritten on every change, with no history or backups.
+  - Events are lost on restart and versions reset.
+  - The design calls for SQLite (players, tiles, items, team_unlocks, team_vision, structures, events).
+- **Serving:**
+  - Flask's development server with no HTTPS.
+  - The single in-memory owner can't run under several worker processes.
+  - No health check, no config via environment variables.
+- **Game lifecycle:**
+  - No way to create a game, invite players, start, end or archive it.
+  - Only one game per server; no admin tools to fix a stuck game.
+- **API quality:**
+  - No versioning (`/v1`) and no OpenAPI spec (build-order step 8).
+  - No rate limiting, and no pagination for events.
+- **Client:**
+  - The terminal client can't log in, pick its player or team, or remember a server and token.
+  - It isn't installable as a package.
+- **Engineering:**
+  - Python 3.9 is past end of life.
+  - No `pyproject.toml` or locked dependencies.
+  - No CI, linter, type checks or coverage.
+  - No structured logging, metrics or error reporting.
+- **Docs:** no player guide (how to join or what to do each day), no API reference, no operations runbook.
+
+## Phases
+
+### Phase 0: Foundations (small, do first)
+- Move to Python 3.12+.
+- Add `pyproject.toml` (package `friendslop`, console scripts `friendslop` and `friendslop-server`) and a lock file (`uv` or `pip-tools`).
+- Add `ruff` (lint and format), `mypy` on the core modules, and coverage.
+- Add GitHub Actions to run tests, lint and types on every push or pull request.
+- Inject a clock: a `now()` parameter on the service, so time-based rules (daily AP reset, cooldowns, deadline) can be tested.
+
+### Phase 1: Complete the core game (pure logic in `rules.py` / `game.py`, unit-tested first)
+1. **Teams.**
+   - Players carry a team.
+   - Per-team `seen`, `unlocked`, `delivered` and base, with base B at (24,24).
+   - Throw and delivery rules work per team: own base only, teammates only.
+   - Views show enemy players only on tiles the team can see.
+   - The configured roster is 4 + 4 players.
+2. **Daily AP:** a lazy reset at 06:00 Europe/Budapest from the stored `ap_updated_at`, which replaces `:turn`. `:turn` stays as an admin or debug action.
+3. **Presence and stealing:**
+   - Tile control.
+   - `steal` (3 AP) from a tile or a carrier.
+   - Base sanctuary.
+   - 24 h per-item cooldown (`stolen_at`).
+4. **Guard (2 AP)** and **outposts (10 AP)**, with their effect on tile control.
+5. **Deadline:** a game end date, the winner by relics and then the tie-break, and a game-over state that refuses actions.
+6. **Open design decisions** (needs the designer's input): vision radius, weights and effects for boots, toolkit, satchel and lens (e.g. boots give −1 weight), and multiple items per tile.
+7. **Map generation:** a seeded, mirrored generator that is checked with the existing reachability approach (the key-chain test in `tests/test_game.py`). `sample-map.txt` stays as a fixture.
+
+### Phase 2: Persistence (SQLite)
+- A `storage` backend on SQLite following the design's data model, plus an `events` table so the event log and versions survive restarts.
+- Each action is one transaction. Schema migrations, starting with a plain versioned SQL file per migration.
+- An import tool for the existing `friendslop-state.json` format (reuse `storage.from_dict`).
+- Nightly backup with `sqlite3 .backup`, and a documented restore.
+- The service still serialises writes. With SQLite as the source of truth, the server can restart at any time without losing anything.
+
+### Phase 3: Identity and access
+- **Game setup:** admin CLI `friendslop-admin create-game --players players.csv` creates the game and prints one secret per player, to send privately.
+- **Login:** `POST /v1/auth` turns a secret into a token. Store only token hashes (`players.token_hash` in the design).
+- **Permissions:**
+  - Every action is for the token's own player.
+  - Map and events are visible only for the token's team.
+  - Admin endpoints and tools need an admin token.
+- **Terminal client:** `friendslop login <server> <secret>` stores the server and token in `~/.config/friendslop`. The client then controls only its own player and shows teammates read-only. Tab cycles the view, not control.
+
+### Phase 4: API for real use
+- **Versioning:** a `/v1` prefix. Keep a consistent error shape and add request validation (e.g. pydantic or marshmallow).
+- **OpenAPI spec:** generated or hand-written and served at `/v1/openapi.json`; this replaces the API section of the README.
+- **New endpoints:**
+  - `GET /v1/me`, `GET /v1/scoreboard`.
+  - `POST /v1/steal`, `/guard`, `/build`.
+  - Team chat and markers.
+  - `GET /v1/events` with cursor pagination, per team.
+- **Rate limiting:** per token (e.g. `flask-limiter`).
+- **Health and version:** `GET /healthz`, plus a game version in responses.
+
+### Phase 5: Deployment and operations
+- **Production server:** gunicorn with **one worker and several threads**, because the service lock is per process. Alternatively, rely on SQLite transactions and allow more workers.
+- **HTTPS:** behind Caddy, with automatic TLS.
+- **Packaging:** a Dockerfile (or a systemd unit), with config from the environment: DB path, admin token, game timezone, log level.
+- **Hosting:** one small VM or a Fly.io / Render instance with a persistent volume. That's enough for 8 players.
+- **Monitoring:** structured JSON logs, error reporting (e.g. Sentry), an uptime check on `/healthz`, and backups copied off the machine.
+
+### Phase 6: Player experience and docs
+- **Player guide:** how to join, the daily routine, the rules summary and the keys.
+- **Install:** the terminal client installable with `pipx install friendslop`. Optionally a minimal read-only web map page.
+- **Notifications:** e.g. "your teammate threw you an item" shown on the next login (from events).
+- **Operations runbook:** start and stop, backup and restore, rotating a player's secret, ending a game early.
+
+### Phase 7: Playtest and harden
+- A private playtest with 8 people for a few days, then tune AP, throw range, steal cooldown and map size (the design doc's open tuning list).
+- A load and concurrency test: 8 to 50 simulated clients hitting move and poll.
+- A security review: auth, authorisation per endpoint, input validation, secrets.
+
+## Suggested order and size
+Phases 0–1 are the bulk of the game work. Phases 2–5 are infrastructure that can partly overlap. Phase 6 runs alongside, and Phase 7 comes last. A minimum "playable with coworkers" release is Phases 0, 1 (1–5), 2, 3 and a basic version of 5.
+
+## Verification (per phase)
+- **Every phase:** CI green on tests, lint, types and coverage. New rules are unit-tested in `tests/test_game.py` and friends, with the injected clock.
+- **Phase 1:** a scripted 8-player, 14-day simulated game runs to a winner, and stealing, guard, outposts and the deadline are exercised.
+- **Phase 2:** kill and restart the server mid-game; state, events and versions survive. A backup restore works.
+- **Phase 3:** a player's token can't move another player or read the other team's map.
+- **Phase 5:** a staging deployment over HTTPS; `friendslop login` and play from a second machine, then a backup and restore drill.
+- **Phase 7:** the playtest runs for at least 3 days with no data loss, and the issues found are triaged.
