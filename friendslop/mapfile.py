@@ -87,3 +87,36 @@ def _parse_items(lines, source):
             raise MapError(f"there is already a {items[pos]} at {pos}; one item per tile.", n, source)
         items[pos] = name
     return items
+
+
+TERRAIN_LEGEND = [
+    "; .  plains (1 AP)   f forest, h hills (2 AP)   A, B bases",
+    "; ~  river (rope)    # rock wall (pickaxe)       : chasm (bridge kit)",
+]
+
+
+def format_map(grid, items, header=()):
+    """Map text that parse_map reads back as the same (grid, items).
+
+    header lines become comments at the top. Items are listed by half: team A's,
+    the centre, then team B's.
+    """
+    from .mapcheck import half  # mapcheck imports rules only; imported here to keep this module light
+
+    lines = [f"; {line}" for line in header]
+    lines += [
+        "",
+        "[terrain]",
+        *TERRAIN_LEGEND,
+        *grid,
+        "",
+        "[items]",
+        f"; x  y   name   (names: {', '.join(ITEM_TYPES)})",
+    ]
+    groups = [("a", "; Team A's half"), (None, "; Centre"), ("b", "; Team B's half")]
+    for team, title in groups:
+        here = sorted((pos for pos in items if half(pos) == team), key=lambda p: (p[1], p[0]))
+        if here:
+            lines.append(title)
+            lines += [f"{x:<3}{y:<4}{items[(x, y)]}" for x, y in here]
+    return "\n".join(lines) + "\n"

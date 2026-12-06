@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
-from friendslop import admin, auth, cli, db
+from friendslop import admin, auth, cli, db, mapgen
 from friendslop.db import GameStore
+from friendslop.mapfile import SAMPLE_MAP_FILE
 from friendslop.service import GameService
 from tests.helpers import GRID, MAP_ITEMS, FakeClock
 
@@ -155,6 +156,61 @@ class CreateGameTest(AdminTestCase):
         self.assertRegex(out, r"bela\s+ps_\S+")
         with self.assertRaises(SystemExit):
             admin.main(["reset-secret", "--db", str(self.db)])  # nobody named
+
+
+class MapsTest(AdminTestCase):
+    def setUp(self):
+        super().setUp()
+        self.csv = self.dir / "players.csv"
+        self.csv.write_text(PLAYERS_CSV)
+        self.map = self.dir / "map.txt"
+
+    def test_generate_map_then_check_it_and_play_on_it(self):
+        out = self.run_main("generate-map", "--seed", "7", "--out", str(self.map))
+        self.assertIn("Wrote the map for seed 7 to", out)
+        self.assertIn("Team A from (0, 0): rope", out)
+        self.assertIn("; Friendslop map, generated: seed 7, generator v1", self.map.read_text())
+        out = self.run_main("check-map", str(self.map))
+        self.assertIn("Symmetric: yes", out)
+        self.assertIn("is playable.", out)
+        game, _, _ = admin.create_game(self.csv, self.db, map_path=self.map, now=NOW)
+        self.assertEqual(game.grid, mapgen.generate(7)[0])
+
+    def test_generate_map_prints_it_with_a_random_seed(self):
+        out = self.run_main("generate-map")
+        self.assertRegex(out, r"^; Friendslop map, generated: seed \d+, generator v1")
+        self.assertIn("[terrain]", out)
+
+    def test_create_game_on_a_generated_map(self):
+        out = self.run_main("create-game", "--players", str(self.csv), "--db", str(self.db), "--seed", "7")
+        self.assertIn("on a generated map (seed 7)", out)
+        grid, items = mapgen.generate(7)
+        stored = self.stored()
+        self.assertEqual(stored.grid, grid)
+        self.assertEqual({pos: item["name"] for pos, item in stored.items.items()}, items)
+
+    def test_a_broken_map_is_refused(self):
+        text = SAMPLE_MAP_FILE.read_text().replace("3  2   rope", "8  11  rope")
+        self.map.write_text(text)
+        with self.assertRaisesRegex(
+            admin.AdminError, "isn't playable:\n  team A: the rope at \\(8, 11\\) must be"
+        ):
+            admin.create_game(self.csv, self.db, map_path=self.map, now=NOW)
+        store = GameStore(self.db)
+        self.addCleanup(store.close)
+        self.assertFalse(store.has_game())
+        with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stdout(io.StringIO()):
+            admin.main(["check-map", str(self.map)])
+        self.assertIn("the rope at (8, 11)", str(ctx.exception.code))
+
+    def test_map_and_seed_dont_mix(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            admin.main(["create-game", "--players", "x.csv", "--map", "m.txt", "--seed", "1"])
+
+    def test_a_seed_with_no_map(self):
+        with mock.patch.object(mapgen, "generate", side_effect=mapgen.MapGenError("seed 1: no playable map")):
+            with self.assertRaisesRegex(admin.AdminError, "no playable map"):
+                admin.create_game(self.csv, self.db, seed=1, now=NOW)
 
 
 class ImportTest(AdminTestCase):

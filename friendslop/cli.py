@@ -5,6 +5,7 @@
     friendslop logout
 
     friendslop --local [--team a|b] [--new] [--no-ap] [--db PATH]   # one machine, no server, no login
+    friendslop --local --new --seed 7          # try out a generated map (or --map FILE)
 
 See README.md for the keys, commands, rules and code layout.
 """
@@ -13,8 +14,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import tui
-from .admin import default_db, legacy_hint
+from . import mapcheck, tui
+from .admin import AdminError, default_db, generated_map, legacy_hint
 from .client import AuthFailed, BackendUnavailable, HttpBackend, forget_login, load_login, save_login
 from .db import SchemaTooNew
 from .mapfile import SAMPLE_MAP_FILE, MapError, load_map
@@ -41,9 +42,18 @@ def main(argv=None):
         "--no-ap", action="store_true", help="local mode: turn off action points, every action is free"
     )
     parser.add_argument("--db", help="local mode: game database (default: friendslop.db)")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument(
+        "--map", help="local mode, with --new: the map file to play on (default: the sample map)"
+    )
+    where.add_argument(
+        "--seed", type=int, help="local mode, with --new: play on the map generated from this seed"
+    )
     args = parser.parse_args(argv)
+    if (args.map or args.seed is not None) and not args.new:
+        parser.error("--map and --seed choose the map of a new game: add --new")
 
-    local_options = args.team or args.new or args.no_ap or args.db
+    local_options = args.team or args.new or args.no_ap or args.db or args.map or args.seed is not None
     saved = load_login()
     if args.local or local_options or not saved:
         return play_local(args)
@@ -105,15 +115,31 @@ def play_local(args):
     if hint and not args.new:
         sys.exit(hint + "\nOr start a new game with --new.")
     try:
-        grid, map_items = load_map(SAMPLE_MAP_FILE)
+        grid, map_items = local_map(args)
         service = GameService(Path(db), grid, map_items, ap_enabled=not args.no_ap, new=args.new)
-    except (MapError, GameLocked, SchemaTooNew) as e:
+    except (MapError, AdminError, GameLocked, SchemaTooNew) as e:
         sys.exit(str(e))
     try:
         tui.play(service, args.team or tui.DEFAULT_TEAM)
     finally:
         service.close()
     print("Game saved. Run again to continue, or with --new to start over.")
+
+
+def local_map(args):
+    """The map for a local game: generated from --seed, read from --map, or the sample map.
+    A map file with problems is still played (it may be work in progress), with a warning."""
+    if args.seed is not None:
+        return generated_map(args.seed)
+    grid, map_items = load_map(Path(args.map) if args.map else SAMPLE_MAP_FILE)
+    problems = mapcheck.check_map(grid, map_items)
+    if problems:
+        print(
+            f"Warning: {args.map or 'the sample map'} isn't playable as a real game:\n  "
+            + "\n  ".join(problems),
+            file=sys.stderr,
+        )
+    return grid, map_items
 
 
 if __name__ == "__main__":

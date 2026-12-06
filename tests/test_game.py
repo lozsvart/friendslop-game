@@ -1,8 +1,8 @@
 import unittest
-from collections import deque
 
 from friendslop import game as g
-from friendslop.rules import BASES, DIRECTIONS
+from friendslop import mapcheck
+from friendslop.rules import BASES
 from tests.helpers import (
     BOOTS,
     BRIDGE_KIT,
@@ -22,20 +22,8 @@ BASE_A, BASE_B = BASES["a"], BASES["b"]
 
 
 def reachable(game, start, goal):
-    """Can a player walk from start to goal with the team's current unlocks?"""
-    from friendslop.rules import try_step
-
-    todo, seen = deque([start]), {start}
-    while todo:
-        pos = todo.popleft()
-        if pos == goal:
-            return True
-        for delta in DIRECTIONS.values():
-            nxt, reason = try_step(game.grid, pos, delta, game.teams["a"].unlocked)
-            if not reason and nxt not in seen:
-                seen.add(nxt)
-                todo.append(nxt)
-    return False
+    """Can a player walk from start to goal with team A's current unlocks?"""
+    return goal in mapcheck.reachable(game.grid, start, game.teams["a"].unlocked)
 
 
 class RefusalTestCase(unittest.TestCase):
