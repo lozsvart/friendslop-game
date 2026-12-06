@@ -196,7 +196,7 @@ class ScoreTeam(BaseModel):
     team: str
     players: list[str]
     relics: int
-    items_delivered: int = Field(description="the deadline tie-break")
+    items_delivered: int = Field(description="items of any kind delivered to the base so far")
 
 
 class Scoreboard(BaseModel):

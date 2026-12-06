@@ -95,9 +95,9 @@ Send the new secret privately; the player runs `friendslop login <url> <new secr
 
 ## Ending a game early
 
-The game ends on its own when a team delivers its 4th relic; the scoreboard then shows the winner. A deadline and a proper "game over" state (which would stop all actions) are planned (Phase 1.5) but not built yet. Until then, end a game early like this:
+The game ends on its own when a team delivers its 4th relic; the scoreboard then shows the winner. There's no other way for it to end, so to stop a game before that:
 
-1. **Settle the result:** look at the score (`/v1/scoreboard`). By the design's rules, the team with more relics delivered wins; on a tie, the team with more items delivered (`items_delivered`) wins.
+1. **Settle the result:** look at the score (`/v1/scoreboard`). The game has no rule for this, so agree on one with the players, e.g. more relics delivered wins, then more items delivered (`items_delivered`).
 2. **Take a final backup and keep it off the machine:**
    ```
    fly ssh console -C "su friendslop -s /bin/sh -c 'friendslop-admin backup --keep 0'"

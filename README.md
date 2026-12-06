@@ -2,7 +2,7 @@
 
 A playable prototype of the Friendslop game (see [`friendslop-game-design.md`](friendslop-game-design.md)): two teams of four explore the sample map from opposite corners, pick up and throw items, deliver them to their base, and race to be the first to bring home 4 relics. You can play it in the terminal, or run it as a REST API server that terminals and scripts connect to.
 
-Not in this prototype yet: stealing, guard and outposts, and the 14-day deadline. Progress towards production is tracked in [`tasks/production-readiness.md`](tasks/production-readiness.md).
+Progress towards production is tracked in [`tasks/production-readiness.md`](tasks/production-readiness.md).
 
 **Guides:**
 - **Players:** [docs/playing.md](docs/playing.md) covers installing, logging in, the daily routine, rules and keys.

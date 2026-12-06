@@ -57,9 +57,9 @@ class GameService:
         (or new is set, which replaces the stored game and its event log)."""
         self.db_path = Path(db_path)
         self.client_id = client_id  # default client name for events from this process
-        # Where time comes from. Time-based rules (daily AP reset, cooldowns, the
-        # deadline) must call self.now() rather than datetime.now(), so tests can
-        # inject a fake clock.
+        # Where time comes from. Time-based rules (such as the daily AP reset)
+        # must call self.now() rather than datetime.now(), so tests can inject a
+        # fake clock.
         self.now = clock
         self.ap_enabled = ap_enabled
         self._lock = threading.Lock()

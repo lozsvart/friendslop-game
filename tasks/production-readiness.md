@@ -21,7 +21,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | 1. Complete the core game | **In progress**: points 1 (teams) and 2 (daily AP) done (2026-12-05) |
 | 2. Persistence (SQLite) | **Done** (2026-12-05) |
 | 3. Identity and access | **Done** (2026-12-05) |
-| 4. API for real use | **Done** (2026-12-05), except the endpoints for features that don't exist yet: steal/guard/build (wait for Phase 1.3–1.4) and team chat/markers (left out for now) |
+| 4. API for real use | **Done** (2026-12-05), except team chat/markers (left out for now) |
 | 5. Deployment and operations | **Done** (2026-12-05), ready to deploy to Fly.io; not deployed yet (needs a Fly account) |
 | 6. Player experience and docs | **Done** (2026-12-05), except the optional read-only web map |
 | 7. Playtest and harden | not started |
@@ -34,10 +34,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | 2 teams × 4 players, bases at (0,0) and (24,24) | ~~team A only, 2 players~~ **Done** (Phase 1.1): `rules.ROSTER`, `rules.BASES` |
 | Per-team fog of war, unlocks, deliveries, AP | ~~single team state~~ **Done** (Phase 1.1): `game.TeamState` |
 | 20 AP/day, reset at 06:00 Europe/Budapest, computed lazily | ~~manual `:turn`~~ **Done** (Phase 1.2): `Game.refresh_ap`; `:turn` is admin/debug |
-| Stealing: tile control, base sanctuary (2 tiles), 24 h per-item cooldown, 3 AP | — |
-| Guard (2 AP, presence bonus), outposts (10 AP, +1 to contest) | — |
-| Deadline ~14 days, tie-break on total items | — (only the 4-relic win) |
-| Bonuses such as −1 item weight / outpost discount; boots and toolkit effects | boots/toolkit do nothing; non-key weights guessed as 1 |
+| Bonuses such as −1 item weight; boots and toolkit effects | boots/toolkit do nothing; non-key weights guessed as 1 |
 | Seeded, mirrored map generation | one hand-made `sample-map.txt` |
 | Events feed, scoreboard, team chat and markers | events stored in SQLite (Phase 2) and paged (Phase 4); scoreboard done (Phase 4); no chat or markers |
 | Vision radius (open question) | 2, plus lenses |
@@ -78,7 +75,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 - [x] Add GitHub Actions to run tests, lint and types on every push or pull request.
   - `.github/workflows/ci.yml` runs `uv sync --locked`, then lint, the format check, mypy, and the tests with coverage.
   - Every step was checked locally on a clean copy of the repo. The workflow hasn't run on GitHub yet: the repo has no remote.
-- [x] Inject a clock: a `now()` parameter on the service, so time-based rules (daily AP reset, cooldowns, deadline) can be tested.
+- [x] Inject a clock: a `now()` parameter on the service, so time-based rules (such as the daily AP reset) can be tested.
   - `GameService(clock=...)` provides `service.now()`, which defaults to UTC now.
   - Events record their `time`.
   - Tests use `FakeClock` from `tests/helpers.py`.
@@ -95,24 +92,16 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
    - `rules.day_starts_between` counts the resets, with daylight saving handled. `Game.refresh_ap(now)` adds +20 AP per day, up to each team's cap.
    - `GameService` applies it at the start of every read and action, using the injected clock. Days that passed while the game was closed are applied when it reopens. A new day is logged as a `clock` event.
    - Difference from the design doc: `ap_updated_at` is stored once per game, not per player. Everyone is refreshed together, so a per-player timestamp would add nothing yet.
-3. **Presence and stealing:**
-   - Tile control.
-   - `steal` (3 AP) from a tile or a carrier.
-   - Base sanctuary.
-   - 24 h per-item cooldown (`stolen_at`).
-4. **Guard (2 AP)** and **outposts (10 AP)**, with their effect on tile control.
-5. **Deadline:** a game end date, the winner by relics and then the tie-break, and a game-over state that refuses actions.
-6. **Open design decisions** (needs the designer's input): vision radius, weights and effects for boots, toolkit, satchel and lens (e.g. boots give −1 weight), and multiple items per tile.
-7. **Map generation:** a seeded, mirrored generator that is checked with the existing reachability approach (the key-chain test in `tests/test_game.py`). `sample-map.txt` stays as a fixture.
+3. **Open design decisions** (needs the designer's input): vision radius, weights and effects for boots, toolkit, satchel and lens (e.g. boots give −1 weight), and multiple items per tile.
+4. **Map generation:** a seeded, mirrored generator that is checked with the existing reachability approach (the key-chain test in `tests/test_game.py`). `sample-map.txt` stays as a fixture.
 
 ### Phase 2: Persistence (SQLite): **done** (2026-12-05)
 - [x] A `storage` backend on SQLite following the design's data model, plus an `events` table so the event log and versions survive restarts.
   - `friendslop/db.py` (`GameStore`) stores the game in `friendslop.db`. Tables: `game`, `tiles`, `teams`, `players`, `items`, `team_vision`, `team_unlocks`, `deliveries` and `events`.
   - The terrain is copied in when a game is created, so a running game doesn't change if the map file does.
-  - Items have stable ids (needed for `stolen_at` later).
+  - Items have stable ids.
   - The database enforces one item per tile and one per carrier.
   - Event ids are the game's version: they keep counting across restarts, and `--new` starts a fresh log.
-  - `structures` (outposts) will come with Phase 1.4.
 - [x] Each action is one transaction. Schema migrations, starting with a plain versioned SQL file per migration.
   - `GameStore.commit(game, events)` writes the state and the action's events in one `BEGIN IMMEDIATE … COMMIT`. A multi-step move is one transaction too.
   - If a write fails, the service reloads the game from the database, so memory and disk never disagree.
@@ -167,7 +156,6 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
   - Later addition: the spec is also a web page at `/v1/docs` (Swagger UI, loaded from a pinned CDN version with integrity hashes and a strict Content-Security-Policy).
 - [ ] **New endpoints:**
   - [x] `GET /v1/me`, `GET /v1/scoreboard`. The scoreboard shows relics and items delivered per team, plus the winner; any logged-in player can see it.
-  - [ ] `POST /v1/steal`, `/guard`, `/build`: **not done**. The game rules don't exist yet (Phase 1.3–1.4); add the endpoints with them.
   - [ ] Team chat and markers: **not done** (deliberately left out of Phase 4). They need new tables, endpoints and terminal display.
   - [x] `GET /v1/events` with cursor pagination, per team. `?since=N&limit=M` (up to 500) answers with `more` and `next_since`. Players always get their own team's events.
 - [x] **Rate limiting:** per token (e.g. `flask-limiter`).
@@ -222,19 +210,19 @@ Target chosen: **Fly.io** (one machine with one volume). The guide is `docs/depl
   - When the terminal starts logged in, it shows "While you were away (N updates, :news): …", with events about you first, then marks them read. `:news` shows the list over the map.
 - [x] **Operations runbook:** start and stop, backup and restore, rotating a player's secret, ending a game early.
   - `docs/operations.md` also covers starting a game, maintenance mode, a quick-reference table and troubleshooting.
-  - "Ending a game early" is a procedure (settle the score by the design's rules, final backup, announce, stop), because a game-over state only comes with Phase 1.5.
+  - "Ending a game early" is a procedure (settle the result, final backup, announce, stop), because the game only ends on its own when a team delivers its 4th relic.
 
 ### Phase 7: Playtest and harden
-- A private playtest with 8 people for a few days, then tune AP, throw range, steal cooldown and map size (the design doc's open tuning list).
+- A private playtest with 8 people for a few days, then tune AP, throw range and map size (the design doc's open tuning list).
 - A load and concurrency test: 8 to 50 simulated clients hitting move and poll.
 - A security review: auth, authorisation per endpoint, input validation, secrets.
 
 ## Suggested order and size
-Phases 0–1 are the bulk of the game work. Phases 2–5 are infrastructure that can partly overlap. Phase 6 runs alongside, and Phase 7 comes last. A minimum "playable with coworkers" release is Phases 0, 1 (1–5), 2, 3 and a basic version of 5.
+Phases 0–1 are the bulk of the game work. Phases 2–5 are infrastructure that can partly overlap. Phase 6 runs alongside, and Phase 7 comes last. A minimum "playable with coworkers" release is Phases 0, 1 (1–2), 2, 3 and a basic version of 5.
 
 ## Verification (per phase)
 - **Every phase:** CI green on tests, lint, types and coverage. New rules are unit-tested in `tests/test_game.py` and friends, with the injected clock.
-- **Phase 1:** a scripted 8-player, 14-day simulated game runs to a winner, and stealing, guard, outposts and the deadline are exercised.
+- **Phase 1:** a scripted 8-player simulated game runs to a winner.
 - **Phase 2:** kill and restart the server mid-game; state, events and versions survive. A backup restore works.
 - **Phase 3:** a player's token can't move another player or read the other team's map.
 - **Phase 5:** a staging deployment over HTTPS; `friendslop login` and play from a second machine, then a backup and restore drill.
