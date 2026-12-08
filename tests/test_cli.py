@@ -86,39 +86,25 @@ class PlayTest(CliTestCase):
                 cli.main(argv)
             self.assertTrue(local.called and not online.called, argv)
 
-    def test_local_game_on_a_generated_map_or_a_map_file(self):
-        from friendslop.mapfile import SAMPLE_MAP_FILE, load_map
+    def test_local_game_on_a_map_file(self):
+        from friendslop.mapfile import format_map
 
+        path = f"{self.tmp.name}/m.txt"
+        with open(path, "w") as f:
+            f.write(format_map(mapgen.generate(3), {(5, 5): "rope"}))
         db = f"{self.tmp.name}/x.db"
-        for argv, expected in (
-            (["--new", "--seed", "3"], mapgen.generate(3)),
-            (["--new", "--map", str(SAMPLE_MAP_FILE)], load_map(SAMPLE_MAP_FILE)),
-        ):
-            with mock.patch.object(cli.tui, "play"), contextlib.redirect_stdout(io.StringIO()):
-                cli.main([*argv, "--db", db])
-            store = GameStore(db)
-            try:
-                self.assertEqual(store.load().grid, expected[0], argv)
-            finally:
-                store.close()
+        with mock.patch.object(cli.tui, "play"), contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["--new", "--map", path, "--db", db])
+        store = GameStore(db)
+        try:
+            self.assertEqual(store.load().grid, mapgen.generate(3))
+        finally:
+            store.close()
 
     def test_a_map_needs_a_new_game(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
-            cli.main(["--seed", "3"])
+            cli.main(["--map", "m.txt"])
         self.assertIn("add --new", err.getvalue())
-
-    def test_a_broken_map_file_is_played_with_a_warning(self):
-        from friendslop.mapfile import SAMPLE_MAP_FILE
-
-        broken = f"{self.tmp.name}/m.txt"
-        with open(broken, "w") as f:
-            f.write(SAMPLE_MAP_FILE.read_text().replace("12 12  relic", ""))
-        err = io.StringIO()
-        with mock.patch.object(cli.tui, "play") as play, contextlib.redirect_stdout(io.StringIO()):
-            with contextlib.redirect_stderr(err):
-                cli.main(["--new", "--map", broken, "--db", f"{self.tmp.name}/x.db"])
-        self.assertTrue(play.called)
-        self.assertIn("isn't playable as a real game:\n  the map needs 7 relics, not 6.", err.getvalue())
 
     def test_without_a_login_plays_locally(self):
         with mock.patch.object(cli, "play_local") as local:

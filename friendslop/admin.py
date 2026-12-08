@@ -1,15 +1,14 @@
 """Admin tasks for a game database (the `friendslop-admin` command).
 
-    friendslop-admin create-game --players players.csv [--map FILE | --seed N] [--db friendslop.db] [--force]
+    friendslop-admin create-game --players players.csv [--map FILE] [--db friendslop.db] [--force]
     friendslop-admin generate-map [--seed N] [--out FILE]
-    friendslop-admin check-map FILE
     friendslop-admin reset-secret NAME... | --all | --admin [--db friendslop.db]
     friendslop-admin import friendslop-state.json [--db friendslop.db] [--force]
     friendslop-admin backup [--db friendslop.db] [--dir backups] [--keep 14]
     friendslop-admin restore backups/friendslop-20261207-030000.db [--db friendslop.db]
     friendslop-admin check [--db friendslop.db]
 
-backup, check, generate-map and check-map work while the game is running. The
+backup, check and generate-map work while the game is running. The
 others need the game closed (no server or local terminal using it).
 
 players.csv has a header line and one player per line:
@@ -29,7 +28,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import auth, db, mapcheck, mapgen, storage
+from . import auth, db, mapgen, storage
 from .game import Game
 from .mapfile import SAMPLE_MAP_FILE, MapError, format_map, load_map
 from .rules import BASES
@@ -103,46 +102,19 @@ def read_roster(csv_path):
     return roster
 
 
-def load_checked_map(map_path):
-    """Read a map file and refuse it if mapcheck finds problems. Returns (grid, items)."""
-    grid, items = load_map(Path(map_path))
-    problems = mapcheck.check_map(grid, items)
-    if problems:
-        raise AdminError(f"{map_path} isn't playable:\n  " + "\n  ".join(problems))
-    return grid, items
-
-
-def generated_map(seed):
-    """(grid, items) for seed, or an AdminError if the generator can't make one."""
-    try:
-        return mapgen.generate(seed)
-    except mapgen.MapGenError as e:
-        raise AdminError(str(e)) from None
-
-
 def generate_map_text(seed):
-    """The map file for seed, with a header saying how it was made."""
-    grid, items = generated_map(seed)
+    """Random terrain for seed as a map file, with no items yet, ready to finish by hand."""
     header = [
         f"Friendslop map, generated: seed {seed}, generator v{mapgen.GENERATOR_VERSION}",
         f"Make it again with:  friendslop-admin generate-map --seed {seed}",
+        "Terrain only: add the items, and check by hand that the map is playable.",
         "25x25, point-symmetric: (x,y) mirrors to (24-x, 24-y). x goes right, y goes down.",
     ]
-    return format_map(grid, items, header)
+    return format_map(mapgen.generate(seed), header=header)
 
 
-def check_map_file(map_path):
-    """(problems, report lines) for a map file."""
-    grid, items = load_map(Path(map_path))
-    problems = mapcheck.check_map(grid, items)
-    report = mapcheck.summary(grid, items)
-    report.append("Symmetric: " + ("yes" if mapcheck.is_symmetric(grid, items) else "no"))
-    return problems, report
-
-
-def create_game(csv_path, db_path, map_path=SAMPLE_MAP_FILE, force=False, now=None, seed=None):
-    """Start a new game with the players in csv_path, on the map in map_path, or on a
-    generated map if seed is given. A map file with problems is refused.
+def create_game(csv_path, db_path, map_path=SAMPLE_MAP_FILE, force=False, now=None):
+    """Start a new game with the players in csv_path, on the map in map_path.
 
     Returns (game, {player: secret}, admin_secret). The secrets exist only in what
     this returns: the database keeps their hashes.
@@ -157,10 +129,7 @@ def create_game(csv_path, db_path, map_path=SAMPLE_MAP_FILE, force=False, now=No
                 raise AdminError(
                     f"{db_path} already has a game; add --force to replace it (and its event log)"
                 )
-            if seed is not None:
-                grid, map_items = generated_map(seed)
-            else:
-                grid, map_items = load_checked_map(map_path)
+            grid, map_items = load_map(Path(map_path))
             game = Game.new(grid, map_items, roster=roster, now=now)
             store.create(game, now)
             secrets = {}
@@ -324,19 +293,16 @@ def main(argv=None):
     p = sub.add_parser("create-game", help="start a new game and print each player's login secret")
     p.add_argument("--players", required=True, help="CSV with a 'name,team' header and one player per line")
     p.add_argument("--db", default=str(default_db()))
-    where = p.add_mutually_exclusive_group()
-    where.add_argument(
+    p.add_argument(
         "--map", default=str(SAMPLE_MAP_FILE), help="map file to play on (default: the sample map)"
     )
-    where.add_argument("--seed", type=int, help="play on a generated map instead (see generate-map)")
     p.add_argument("--force", action="store_true", help="replace a game already in the database")
 
-    p = sub.add_parser("generate-map", help="make a new map from a seed and print it (or save it with --out)")
-    p.add_argument("--seed", type=int, help="the same seed always makes the same map (default: a random one)")
+    p = sub.add_parser("generate-map", help="make random terrain to start a hand-made map from")
+    p.add_argument(
+        "--seed", type=int, help="the same seed always makes the same terrain (default: a random one)"
+    )
     p.add_argument("--out", help="write the map file here instead of printing it")
-
-    p = sub.add_parser("check-map", help="check that a map file is playable and show how far things are")
-    p.add_argument("map", help="the map file")
 
     p = sub.add_parser("reset-secret", help="give players (or the admin) new secrets; old ones stop working")
     p.add_argument("players", nargs="*", help="player names")
@@ -367,12 +333,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "create-game":
-            game, secrets, admin_secret = create_game(
-                args.players, args.db, args.map, force=args.force, seed=args.seed
-            )
-            on = f"a generated map (seed {args.seed})" if args.seed is not None else args.map
+            game, secrets, admin_secret = create_game(args.players, args.db, args.map, force=args.force)
             print(
-                f"Created a new game in {args.db} on {on} with {len(game.players)} players. Login secrets:\n"
+                f"Created a new game in {args.db} on {args.map} with {len(game.players)} players. "
+                "Login secrets:\n"
             )
             print_secrets({**secrets, "(admin)": admin_secret}, game.team_of)
         elif args.command == "generate-map":
@@ -380,17 +344,9 @@ def main(argv=None):
             text = generate_map_text(seed)
             if args.out:
                 Path(args.out).write_text(text, encoding="utf-8")
-                print(f"Wrote the map for seed {seed} to {args.out}.")
+                print(f"Wrote the terrain for seed {seed} to {args.out}. Add the items by hand.")
             else:
-                print(text)
-            grid, items = generated_map(seed)
-            print("\n".join(mapcheck.summary(grid, items)))
-        elif args.command == "check-map":
-            problems, report = check_map_file(args.map)
-            print("\n".join(report))
-            if problems:
-                sys.exit(f"friendslop-admin: {args.map} isn't playable:\n  " + "\n  ".join(problems))
-            print(f"{args.map} is playable.")
+                print(text, end="")
         elif args.command == "reset-secret":
             if not (args.players or args.all or args.admin):
                 parser.error("name the players, or use --all or --admin")

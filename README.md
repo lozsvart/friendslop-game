@@ -49,7 +49,7 @@ You control only your own player. Tab moves the highlight (`>`) to a teammate so
 uv run friendslop --local        # continue the local game (or start one), playing team A
 uv run friendslop --team b       # play team B
 uv run friendslop --new          # start a new game
-uv run friendslop --new --seed 7 # start a new game on a generated map (or --map FILE)
+uv run friendslop --new --map FILE # start a new game on another map
 uv run friendslop --no-ap        # play without action points (nothing costs AP)
 uv run friendslop --db PATH      # use another game database
 ```
@@ -169,7 +169,7 @@ curl -s localhost:8000/v1/openapi.json > friendslop-openapi.json
    alice,a
    erin,b
    ```
-2. `uv run friendslop-admin create-game --players players.csv` creates the game and prints a secret for each player plus the admin secret. It plays on the sample map; add `--seed N` for a generated map (see [Generated maps](#generated-maps)) or `--map FILE` for your own. They're shown only once (the database keeps only hashes), so send each player their own secret privately.
+2. `uv run friendslop-admin create-game --players players.csv` creates the game and prints a secret for each player plus the admin secret. It plays on the sample map; add `--map FILE` for your own (see [Map files](#map-files)). They're shown only once (the database keeps only hashes), so send each player their own secret privately.
 3. `uv run friendslop-server --host …` and tell players the URL; they run `friendslop login URL SECRET`.
 4. Lost or leaked secret: stop the server, then `uv run friendslop-admin reset-secret NAME` (or `--all`, `--admin`), and start the server again. The old secret stops working and that player's sessions are logged out.
 
@@ -197,31 +197,19 @@ x y name        one item per line, e.g. "10 1 relic" or "2 17 bridge kit"
 
 Item names: rope, pickaxe, bridge kit, relic, satchel, vision lens, boots, toolkit. Mistakes in the file stop the game with the file name, line number and the problem.
 
-**Playable maps.** `create-game` refuses a map that breaks the design's rules, and lists what's wrong. For each team, from its base:
-- **Bases** in their corners, with plains on the 2 tiles around them.
-- **Its half** (the tiles closer to its base than to the other) has one rope, pickaxe and bridge kit and 3 relics; the centre tile (12, 12) has the 7th relic.
-- **The key chain:** the rope can be reached from the start, within 12 AP. The pickaxe needs the rope, and the bridge kit needs the rope and pickaxe. Its relics can't be reached at the start, but can with all three keys.
-- **The centre relic** can be reached from the start, 12 to 20 AP away.
+A map isn't checked for playability: when you make one by hand, make sure each team can reach its keys and relics in the right order (rope for rivers, pickaxe for rock walls, bridge kit for chasms). Try it out locally with `uv run friendslop --local --new --map FILE`.
 
-`uv run friendslop-admin check-map FILE` runs the same check and shows how many AP each key and relic is from each base. A map doesn't have to be symmetric; the check says whether it is.
+### Generated terrain
 
-### Generated maps
+`uv run friendslop-admin generate-map --seed 42 --out map.txt` writes random terrain as a map file, as a starting point for a hand-made map. Without `--seed`, it picks a random seed and prints it. The same seed always gives the same terrain (for the same generator version, written in the file's first line).
 
-`uv run friendslop-admin generate-map --seed 42 --out map.txt` makes a new map and writes it as a map file. Without `--seed`, it picks a random seed and prints it. The same seed always gives the same map (for the same generator version, written in the file's first line).
+The terrain is point-symmetric, so both teams get the same map:
+- **Bases:** in their corners, with plains on the 2 tiles around them.
+- **Terrain:** plains, with forest and hills patches.
+- **Obstacles:** a few straight river, rock wall and chasm lines.
 
-How a map is made:
-- **One half, mirrored.** The generator builds team A's half and mirrors it through the centre, so both teams get the same map.
-- **Terrain:** plains with forest and hills patches.
-- **Walled-in pockets:**
-  - one inside a river (the pickaxe and boots);
-  - one inside a rock wall (the bridge kit and toolkit);
-  - three inside chasms (one relic each).
-- **For variety:** a few short obstacle lines.
-- **In the open:** the rope near the base, a satchel and a vision lens.
-- **The centre:** the 7th relic, with two vision lenses and two satchels around it.
-- **Checked:** every map passes the check above, with every relic behind a chasm. A draw that fails is redrawn, so it's still the same map for the same seed.
+**It has no items.** Finish the map by hand: add the items to the `[items]` section and reshape the obstacles until the key chain works. Then use it with `create-game --map map.txt`.
 
-Then either use the file (`create-game --map map.txt`; you can edit it first), or skip it and create the game straight from the seed: `create-game --seed 42`. To try a map before a real game, play it locally: `uv run friendslop --local --new --seed 42` (or `--map map.txt`).
 ## Game data, backups and restore
 
 The game lives in `friendslop.db`, an SQLite database:
@@ -239,16 +227,15 @@ uv run friendslop-admin import friendslop-state.json
 
 | Command | What it does |
 |---|---|
-| `create-game --players FILE.csv [--map FILE \| --seed N] [--force]` | start a new game and print every login secret; `--force` replaces a game already in the database |
-| `generate-map [--seed N] [--out FILE]` | make a map from a seed (see [Generated maps](#generated-maps)) |
-| `check-map FILE` | check that a map file is playable, and show how far the keys and relics are |
+| `create-game --players FILE.csv [--map FILE] [--force]` | start a new game and print every login secret; `--force` replaces a game already in the database |
+| `generate-map [--seed N] [--out FILE]` | random terrain without items, to start a hand-made map from (see [Generated terrain](#generated-terrain)) |
 | `reset-secret NAME... \| --all \| --admin` | new secrets for players (or the admin); the old ones stop working |
 | `import FILE.json [--force]` | load an old JSON save; `--force` replaces a game already in the database |
 | `backup [--dir backups] [--keep 14]` | copy the database to `backups/friendslop-YYYYmmdd-HHMMSS.db` and keep the newest 14; safe while the game is running |
 | `restore BACKUP` | replace the database with a backup; the current file is kept as `friendslop.db.before-restore-…` |
 | `check` | integrity check plus a summary (schema, day, players, version) |
 
-`create-game`, `reset-secret`, `import` and `restore` refuse to run while the game is open, so stop the server (and local terminals) first. `backup`, `check`, `generate-map` and `check-map` work any time.
+`create-game`, `reset-secret`, `import` and `restore` refuse to run while the game is open, so stop the server (and local terminals) first. `backup`, `check` and `generate-map` work any time.
 
 **Nightly backup.** The production server (`friendslop-serve`, see [`docs/deploy.md`](docs/deploy.md)) backs itself up every night at 03:00. It can also copy each backup off the machine to an S3-compatible bucket. When you run the development server or local mode instead, run `backup` from cron, e.g. at 03:00:
 
@@ -278,13 +265,12 @@ Everything is in the `friendslop` package:
 |---|---|
 | `rules.py` | constants and pure helpers (movement, ranges, costs) |
 | `mapfile.py` | reading and writing map files |
-| `mapcheck.py` | checking that a map is playable: the key chain, relics, distances |
-| `mapgen.py` | generating mirrored maps from a seed |
+| `mapgen.py` | random mirrored terrain from a seed |
 | `game.py` | game state and actions; returns results or raises `ActionRefused`; no I/O or text |
 | `db.py` | SQLite storage: schema migrations, one transaction per action, event log, backup and check |
 | `migrations/` | the numbered SQL schema files |
 | `storage.py` | the old JSON save format, used to import saves from earlier versions |
-| `admin.py` | the `friendslop-admin` command: create-game, generate-map, check-map, reset-secret, import, backup, restore, check |
+| `admin.py` | the `friendslop-admin` command: create-game, generate-map, reset-secret, import, backup, restore, check |
 | `auth.py` | secrets, tokens (stored only as hashes) and who may do what |
 | `text.py` | messages for players |
 | `commands.py` | parsing `:` commands |

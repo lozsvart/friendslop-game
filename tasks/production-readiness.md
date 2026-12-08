@@ -35,7 +35,7 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
 | Per-team fog of war, unlocks, deliveries, AP | ~~single team state~~ **Done** (Phase 1.1): `game.TeamState` |
 | 20 AP/day, reset at 06:00 Europe/Budapest, computed lazily | ~~manual `:turn`~~ **Done** (Phase 1.2): `Game.refresh_ap`; `:turn` is admin/debug |
 | Bonuses such as −1 item weight; boots and toolkit effects | boots/toolkit do nothing; non-key weights guessed as 1 |
-| Seeded, mirrored map generation | ~~one hand-made `sample-map.txt`~~ **Done** (Phase 1.4): `mapgen.generate(seed)`, checked by `mapcheck.check_map` |
+| Seeded, mirrored map generation | ~~one hand-made `sample-map.txt`~~ **Done** (Phase 1.4): `mapgen.generate(seed)` makes random mirrored terrain; items are placed by hand |
 | Events feed, scoreboard, team chat and markers | events stored in SQLite (Phase 2) and paged (Phase 4); scoreboard done (Phase 4); no chat or markers |
 | Vision radius (open question) | 2, plus lenses |
 | Several items per tile? | one item per tile (prototype simplification) |
@@ -93,23 +93,16 @@ This plan lists the gaps and orders the work into phases. Each phase ends with s
    - `GameService` applies it at the start of every read and action, using the injected clock. Days that passed while the game was closed are applied when it reopens. A new day is logged as a `clock` event.
    - Difference from the design doc: `ap_updated_at` is stored once per game, not per player. Everyone is refreshed together, so a per-player timestamp would add nothing yet.
 3. **Open design decisions** (needs the designer's input): vision radius, weights and effects for boots, toolkit, satchel and lens (e.g. boots give −1 weight), and multiple items per tile.
-4. [x] **Map generation** (done 2026-12-06): a seeded, mirrored generator that is checked with the existing reachability approach (the key-chain test in `tests/test_game.py`). `sample-map.txt` stays as a fixture.
-   - **The check:** `friendslop/mapcheck.py` (`check_map`) checks any map, for both teams:
-     - bases, the plains ring around them, the keys and 3 relics in each half, and the centre relic;
-     - the key chain (rope → pickaxe → bridge kit → relics);
-     - pacing: the rope within 12 AP, the centre relic 12–20 AP.
-     - `reachable` moved there from the tests.
-   - **Relic rule:** hand-made maps need a team's relics locked (not reachable at the start). Generated maps are stricter: every relic is behind a chasm. The sample map has one relic behind a rock wall, so the general check allows that.
-   - **The generator:** `friendslop/mapgen.py` (`generate(seed)`) builds team A's half and mirrors it.
-     - Terrain patches; walled pockets (river: pickaxe and boots; rock wall: bridge kit and toolkit; 3 chasms: one relic each); short obstacle lines; open items; the centre relic and two mirrored pairs.
-     - A draw that fails the check is redrawn with the next attempt number, so a seed always gives the same map (`GENERATOR_VERSION = 1`).
-     - Seeds 0–99 are tested: playable, symmetric, relics behind chasms, distinct.
+4. [x] **Map generation** (done 2026-12-06, simplified 2026-12-08): random terrain only; maps are finished by hand.
+   - **The generator:** `friendslop/mapgen.py` (`generate(seed)`) builds random terrain for team A's half and mirrors it.
+     - Bases in their corners with plains around them, forest and hills patches, and a few straight river, rock wall and chasm lines.
+     - It places **no items** and **doesn't check playability**. Whoever makes the map adds the items and makes sure the key chain works. `sample-map.txt` stays the default and the test fixture.
    - **Commands:**
-     - `friendslop-admin generate-map [--seed N] [--out FILE]` and `check-map FILE`.
-     - `create-game --seed N` (or `--map FILE`, which is now refused if the check fails).
-     - `friendslop --local --new --seed N | --map FILE` to try a map out.
-     - `mapfile.format_map` writes map files, the inverse of `parse_map`.
-   - **Not done:** the thresholds (pocket sizes, patch counts, pacing limits) are first guesses, to be tuned in the playtest (Phase 7). The pockets are boxes, not the long barrier lines of the sample map. The seed isn't stored in the database: note it with the game's records.
+     - `friendslop-admin generate-map [--seed N] [--out FILE]` writes the terrain as a map file with an empty `[items]` section.
+     - `create-game --map FILE` plays on it.
+     - `friendslop --local --new --map FILE` tries a map out.
+   - **Writing maps:** `mapfile.format_map` writes map files, the inverse of `parse_map`.
+   - **History:** a first version also placed items in walled pockets and checked the key chain (`mapcheck.py`). It was removed because it cost too much to maintain.
 
 ### Phase 2: Persistence (SQLite): **done** (2026-12-05)
 - [x] A `storage` backend on SQLite following the design's data model, plus an `events` table so the event log and versions survive restarts.

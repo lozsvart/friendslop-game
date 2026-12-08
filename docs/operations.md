@@ -88,13 +88,13 @@ Send the new secret privately; the player runs `friendslop login <url> <new secr
 2. Turn on maintenance mode: `fly secrets set FRIENDSLOP_MAINTENANCE=1`.
 3. Create the game:
    ```
-   fly ssh console -C "friendslop-admin create-game --players /data/players.csv --seed 42"
+   fly ssh console -C "friendslop-admin create-game --players /data/players.csv"
    ```
    **Choosing the map:**
-   - `--seed N` plays on a map generated from that seed. To look at it first, run `uv run friendslop-admin generate-map --seed N` on your own machine, or play it there with `uv run friendslop --local --new --seed N`.
-   - Without `--seed`, the game uses the sample map. `--map /data/map.txt` uses a map file you've uploaded (with `put`, like the CSV).
-
-   Note the seed (or keep the map file) with the game's records.
+   - Without `--map`, the game uses the sample map.
+   - `--map /data/map.txt` uses a map file you've uploaded (with `put`, like the CSV).
+   - To make your own map, start from `uv run friendslop-admin generate-map --out map.txt` on your own machine. It gives random terrain without items; add the items by hand, and try the map with `uv run friendslop --local --new --map map.txt`.
+   - Keep the map file with the game's records.
    Add `--force` to replace a running game; take a backup first. It prints every player's secret once. Save them in a password manager and send each player their own, together with [playing.md](playing.md) and the server URL.
 4. Turn maintenance mode off: `fly secrets unset FRIENDSLOP_MAINTENANCE`.
 

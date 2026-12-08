@@ -95,14 +95,13 @@ TERRAIN_LEGEND = [
 ]
 
 
-def format_map(grid, items, header=()):
+def format_map(grid, items=None, header=()):
     """Map text that parse_map reads back as the same (grid, items).
 
-    header lines become comments at the top. Items are listed by half: team A's,
-    the centre, then team B's.
+    header lines become comments at the top. Items are listed row by row; with
+    none, the [items] section has only a comment showing the format.
     """
-    from .mapcheck import half  # mapcheck imports rules only; imported here to keep this module light
-
+    items = items or {}
     lines = [f"; {line}" for line in header]
     lines += [
         "",
@@ -113,10 +112,5 @@ def format_map(grid, items, header=()):
         "[items]",
         f"; x  y   name   (names: {', '.join(ITEM_TYPES)})",
     ]
-    groups = [("a", "; Team A's half"), (None, "; Centre"), ("b", "; Team B's half")]
-    for team, title in groups:
-        here = sorted((pos for pos in items if half(pos) == team), key=lambda p: (p[1], p[0]))
-        if here:
-            lines.append(title)
-            lines += [f"{x:<3}{y:<4}{items[(x, y)]}" for x, y in here]
+    lines += [f"{x:<3}{y:<4}{items[(x, y)]}" for x, y in sorted(items, key=lambda p: (p[1], p[0]))]
     return "\n".join(lines) + "\n"
