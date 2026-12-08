@@ -64,13 +64,31 @@ class MapErrorTest(unittest.TestCase):
             "A......:.....:..~........", "A..r...:.....:..~........", "unknown terrain r", line=7
         )
 
-    def test_row_too_short(self):
+    def test_rows_of_different_lengths(self):
         self.assertMapError(
-            "A......:.....:..~........", "A......:.....:..~.......", "row 0 has 24 tiles", line=7
+            "......f:f....:..~........", "......f:f....:..~.......", "row 1 has 24 tiles, expected 25", line=8
         )
 
-    def test_missing_row(self):
-        self.assertMapError("A......:.....:..~........\n", "", "needs 25 rows, found 24")
+    def test_no_terrain(self):
+        with self.assertRaisesRegex(MapError, "needs at least one row"):
+            parse_map("[items]\n")
+
+    def test_bases_exactly_once(self):
+        self.assertMapError(
+            "A......:.....:..~........", ".......:.....:..~........", "exactly one A (team A's base), found 0"
+        )
+        self.assertMapError(
+            ".......:.....:..~........\n",
+            "..B....:.....:..~........\n",
+            "exactly one B (team B's base), found 2",
+        )
+
+    def test_any_width_and_height(self):
+        rows = ["A" + "." * 29] + ["." * 30] * 10 + ["." * 29 + "B"]
+        grid, items = parse_map("[terrain]\n" + "\n".join(rows) + "\n[items]\n29 0 relic\n")
+        self.assertEqual((len(grid), len(grid[0]), items), (12, 30, {(29, 0): "relic"}))
+        with self.assertRaisesRegex(MapError, "\\(30, 0\\) is off the 30x12 map"):
+            parse_map("[terrain]\n" + "\n".join(rows) + "\n[items]\n30 0 relic\n")
 
     def test_unknown_section(self):
         self.assertMapError("[items]", "[stuff]", "unknown section [stuff]")

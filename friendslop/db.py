@@ -111,8 +111,8 @@ class GameStore:
         meta = c.execute("SELECT day, winner, ap_updated_at FROM game").fetchone()
         if meta is None:
             raise LookupError(f"{self.path} has no game yet")
-        size = 1 + c.execute("SELECT MAX(y) FROM tiles").fetchone()[0]
-        grid = [[""] * size for _ in range(size)]
+        cols, rows = c.execute("SELECT MAX(x) + 1, MAX(y) + 1 FROM tiles").fetchone()
+        grid = [[""] * cols for _ in range(rows)]
         for row in c.execute("SELECT x, y, terrain FROM tiles"):
             grid[row["y"]][row["x"]] = row["terrain"]
         teams = {

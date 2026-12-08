@@ -126,7 +126,8 @@ class Relics(BaseModel):
 class TeamMap(BaseModel):
     team: str
     day: int
-    size: int
+    width: int = Field(description="tiles per row")
+    height: int = Field(description="number of rows")
     base: Point
     terrain: list[str] = Field(description="one string per row; '?' marks tiles the team hasn't seen")
     items: list[Item] = Field(description="items on tiles the team has seen")

@@ -1,7 +1,7 @@
 """Admin tasks for a game database (the `friendslop-admin` command).
 
     friendslop-admin create-game --players players.csv [--map FILE] [--db friendslop.db] [--force]
-    friendslop-admin generate-map [--seed N] [--out FILE]
+    friendslop-admin generate-map [--seed N] [--width W] [--height H] [--out FILE]
     friendslop-admin reset-secret NAME... | --all | --admin [--db friendslop.db]
     friendslop-admin import friendslop-state.json [--db friendslop.db] [--force]
     friendslop-admin backup [--db friendslop.db] [--dir backups] [--keep 14]
@@ -31,7 +31,7 @@ from pathlib import Path
 from . import auth, db, mapgen, storage
 from .game import Game
 from .mapfile import SAMPLE_MAP_FILE, MapError, format_map, load_map
-from .rules import BASES
+from .rules import TEAMS
 from .service import GameLocked, lock_game
 
 
@@ -76,7 +76,7 @@ def read_roster(csv_path):
         reader = csv.DictReader(line for line in f if line.strip() and not line.lstrip().startswith("#"))
         if not reader.fieldnames or {"name", "team"} - {h.strip().lower() for h in reader.fieldnames}:
             raise AdminError(f"{csv_path}: the first line must be the header 'name,team'")
-        roster: dict[str, list[str]] = {team: [] for team in sorted(BASES)}
+        roster: dict[str, list[str]] = {team: [] for team in TEAMS}
         seen = set()
         for n, row in enumerate(reader, 2):
             row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
@@ -102,15 +102,23 @@ def read_roster(csv_path):
     return roster
 
 
-def generate_map_text(seed):
+def generate_map_text(seed, width=mapgen.DEFAULT_WIDTH, height=mapgen.DEFAULT_HEIGHT):
     """Random terrain for seed as a map file, with no items yet, ready to finish by hand."""
     header = [
-        f"Friendslop map, generated: seed {seed}, generator v{mapgen.GENERATOR_VERSION}",
-        f"Make it again with:  friendslop-admin generate-map --seed {seed}",
+        f"Friendslop map, generated: seed {seed}, {width}x{height}, generator v{mapgen.GENERATOR_VERSION}",
+        f"Make it again with:  friendslop-admin generate-map --seed {seed} --width {width} --height {height}",
         "Terrain only: add the items, and check by hand that the map is playable.",
-        "25x25, point-symmetric: (x,y) mirrors to (24-x, 24-y). x goes right, y goes down.",
+        f"Point-symmetric: (x,y) mirrors to ({width - 1}-x, {height - 1}-y). x goes right, y goes down.",
     ]
-    return format_map(mapgen.generate(seed), header=header)
+    return format_map(mapgen.generate(seed, width, height), header=header)
+
+
+def map_side(text):
+    """argparse type for --width / --height."""
+    value = int(text)
+    if value < mapgen.MIN_SIDE:
+        raise argparse.ArgumentTypeError(f"must be at least {mapgen.MIN_SIDE}")
+    return value
 
 
 def create_game(csv_path, db_path, map_path=SAMPLE_MAP_FILE, force=False, now=None):
@@ -302,6 +310,8 @@ def main(argv=None):
     p.add_argument(
         "--seed", type=int, help="the same seed always makes the same terrain (default: a random one)"
     )
+    p.add_argument("--width", type=map_side, default=mapgen.DEFAULT_WIDTH, help="tiles per row (default: 25)")
+    p.add_argument("--height", type=map_side, default=mapgen.DEFAULT_HEIGHT, help="rows (default: 25)")
     p.add_argument("--out", help="write the map file here instead of printing it")
 
     p = sub.add_parser("reset-secret", help="give players (or the admin) new secrets; old ones stop working")
@@ -341,7 +351,7 @@ def main(argv=None):
             print_secrets({**secrets, "(admin)": admin_secret}, game.team_of)
         elif args.command == "generate-map":
             seed = args.seed if args.seed is not None else random.randrange(1_000_000)
-            text = generate_map_text(seed)
+            text = generate_map_text(seed, args.width, args.height)
             if args.out:
                 Path(args.out).write_text(text, encoding="utf-8")
                 print(f"Wrote the terrain for seed {seed} to {args.out}. Add the items by hand.")

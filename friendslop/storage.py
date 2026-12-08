@@ -10,7 +10,7 @@ import os
 from datetime import datetime
 
 from .game import Game, TeamState
-from .rules import AP_PER_DAY, BASES, RELICS_TO_WIN, ROSTER, make_item, reveal
+from .rules import AP_PER_DAY, RELICS_TO_WIN, ROSTER, find_bases, make_item, reveal
 
 
 def to_dict(game):
@@ -31,12 +31,13 @@ def to_dict(game):
 
 def from_dict(raw, grid, map_items, ap_enabled=True, roster=ROSTER):
     """Build a Game from saved data. map_items and roster fill gaps left by older saves."""
+    bases = find_bases(grid)
     roster_team = {p: team for team, names in roster.items() for p in names}
     players = {p: tuple(xy) for p, xy in raw["players"].items()}
     team_of = {p: raw.get("teams", {}).get(p) or roster_team.get(p, "a") for p in players}
     for p, team in roster_team.items():  # roster players the save doesn't know yet
         if p not in players:
-            players[p] = BASES[team]
+            players[p] = bases[team]
             team_of[p] = team
 
     def per_team(key):
@@ -51,9 +52,9 @@ def from_dict(raw, grid, map_items, ap_enabled=True, roster=ROSTER):
     for team in sorted(set(team_of.values())):
         team_seen = {tuple(xy) for xy in seen.get(team, [])}
         if not team_seen:  # a team new to this save sees around its base, as in a new game
-            reveal(team_seen, BASES[team])
+            reveal(grid, team_seen, bases[team])
         teams[team] = TeamState(
-            base=BASES[team],
+            base=bases[team],
             seen=team_seen,
             unlocked=set(unlocked.get(team, [])),
             delivered=list(delivered.get(team, [])),

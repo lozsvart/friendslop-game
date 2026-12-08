@@ -364,5 +364,70 @@ class TeamSessionTest(unittest.TestCase):
         self.assertIn("x enemy", scr.text())
 
 
+class ViewportTest(unittest.TestCase):
+    def view(self, x, y, width=60, height=40):
+        return {
+            "width": width,
+            "height": height,
+            "base": {"x": 0, "y": 0},
+            "players": [{"name": "bob", "x": x, "y": y}],
+        }
+
+    def test_centred_on_the_player(self):
+        self.assertEqual(tui.viewport(self.view(30, 20), "bob", rows=10, cols=20), (20, 15))
+
+    def test_clamped_at_the_edges(self):
+        self.assertEqual(tui.viewport(self.view(1, 2), "bob", rows=10, cols=20), (0, 0))
+        self.assertEqual(tui.viewport(self.view(59, 39), "bob", rows=10, cols=20), (40, 30))
+
+    def test_a_map_that_fits_never_scrolls(self):
+        self.assertEqual(tui.viewport(self.view(20, 20, 25, 25), "bob", rows=25, cols=25), (0, 0))
+
+    def test_without_the_player_it_shows_the_base(self):
+        self.assertEqual(tui.viewport(self.view(30, 20), "nobody", rows=10, cols=20), (0, 0))
+
+
+class BigMapDrawTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        grid = ["A" + "." * 59] + ["." * 60] * 38 + ["." * 59 + "B"]
+        self.service = GameService(Path(self.tmp.name) / "big.db", grid, {(31, 21): "relic"}, new=True)
+
+    def tearDown(self):
+        self.service.close()
+        self.tmp.cleanup()
+
+    def draw(self, session, h, w):
+        from unittest import mock
+
+        scr = FakeScreen([])
+        scr.getmaxyx = lambda: (h, w)
+        with (
+            mock.patch.object(tui.curses, "has_colors", return_value=False),
+            mock.patch.object(tui.curses, "curs_set"),
+        ):
+            tui.draw(scr, session)
+        return scr.text().splitlines()
+
+    def test_the_window_follows_the_player(self):
+        self.service.game.players["alice"] = (30, 20)
+        self.service.game.teams["a"].seen |= {(x, y) for x in range(60) for y in range(40)}
+        session = tui.Session(self.service, "a")
+        screen = self.draw(session, 30, 80)  # 30 - 11 = 19 rows and (80 - 4) // 2 = 38 columns of map
+        self.assertTrue(any(line.startswith("map 60x40, scrolls with you") for line in screen))
+        self.assertTrue(screen[0].startswith("    1 2 3 4"))  # columns 11 onwards
+        self.assertTrue(screen[1].startswith("11"))  # rows 11 onwards
+        self.assertEqual(screen[10][4 + 2 * (30 - 11)], "1")  # alice, at (30, 20)
+        self.assertEqual(screen[11][4 + 2 * (31 - 11)], "R")  # the relic at (31, 21)
+
+    def test_a_map_that_fits_has_no_scroll_note(self):
+        session = tui.Session(self.service, "a")
+        self.assertFalse(any("scrolls" in line for line in self.draw(session, 60, 130)))
+
+    def test_too_small_a_terminal(self):
+        session = tui.Session(self.service, "a")
+        self.assertIn("Make the terminal at least 24x19", self.draw(session, 15, 80)[0])
+
+
 if __name__ == "__main__":
     unittest.main()

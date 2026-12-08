@@ -3,11 +3,11 @@
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-SIZE = 25
 VISION_RADIUS = 2  # king-moves; the design doc doesn't fix a number yet
 
-# Two teams of four (design doc). Each team's base is the 'A' / 'B' tile of the map.
-BASES = {"a": (0, 0), "b": (SIZE - 1, SIZE - 1)}
+# Two teams of four (design doc). Each team's base is the 'A' / 'B' tile of the map,
+# wherever it's drawn. Maps can be any width and height.
+TEAMS = ("a", "b")
 ROSTER = {
     "a": ["alice", "bob", "carol", "dave"],
     "b": ["erin", "frank", "grace", "heidi"],
@@ -78,12 +78,31 @@ def king_distance(a, b):
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 
-def on_map(x, y):
-    return 0 <= x < SIZE and 0 <= y < SIZE
+def width(grid):
+    return len(grid[0]) if grid else 0
+
+
+def height(grid):
+    return len(grid)
+
+
+def on_map(grid, x, y):
+    return 0 <= y < len(grid) and 0 <= x < len(grid[y])
+
+
+def find_bases(grid):
+    """Each team's base: where its 'A' / 'B' tile is drawn. {team: (x, y)}; a team whose
+    tile is missing is left out (mapfile refuses such maps)."""
+    bases: dict[str, tuple[int, int]] = {}
+    for y, row in enumerate(grid):
+        for x, sym in enumerate(row):
+            if sym in ("A", "B"):
+                bases.setdefault(sym.lower(), (x, y))
+    return bases
 
 
 def blocked(grid, x, y, unlocked=()):
-    if not on_map(x, y):
+    if not on_map(grid, x, y):
         return True
     return grid[y][x] in OBSTACLES and grid[y][x] not in unlocked
 
@@ -96,7 +115,7 @@ def try_step(grid, pos, delta, unlocked=()):
     dx, dy = delta
     x, y = pos
     nx, ny = x + dx, y + dy
-    if not on_map(nx, ny):
+    if not on_map(grid, nx, ny):
         return pos, EDGE
     if blocked(grid, nx, ny, unlocked):
         return pos, OBSTACLE
@@ -105,12 +124,12 @@ def try_step(grid, pos, delta, unlocked=()):
     return (nx, ny), None
 
 
-def reveal(seen, pos, radius=VISION_RADIUS):
-    """Add every tile within radius king-moves of pos to the set seen."""
+def reveal(grid, seen, pos, radius=VISION_RADIUS):
+    """Add every tile of grid within radius king-moves of pos to the set seen."""
     x, y = pos
     for vy in range(y - radius, y + radius + 1):
         for vx in range(x - radius, x + radius + 1):
-            if on_map(vx, vy):
+            if on_map(grid, vx, vy):
                 seen.add((vx, vy))
 
 

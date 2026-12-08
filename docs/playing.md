@@ -1,6 +1,6 @@
 # Playing Friendslop
 
-Friendslop is a slow, two-team game for coworkers: a few minutes a day for about two weeks. Two teams start in opposite corners of a 25×25 map. You explore, pick up items, throw them to teammates and carry them home. The first team to bring home **4 relics** wins.
+Friendslop is a slow, two-team game for coworkers: a few minutes a day for about two weeks. Two teams start at their bases, usually in opposite corners of the map. You explore, pick up items, throw them to teammates and carry them home. The first team to bring home **4 relics** wins.
 
 ## Joining
 
@@ -21,7 +21,7 @@ You need Python 3.12 or newer and [pipx](https://pipx.pypa.io/) (or [uv](https:/
    ```
    friendslop
    ```
-   Your terminal needs to be at least about 54 columns × 36 rows.
+   A terminal of 80 columns × 36 rows shows the whole of a 25×25 map. A smaller terminal works too: the map scrolls to follow the player you're looking at.
 
 `friendslop logout` forgets the login. If the game later says your login no longer works, ask the admin for a new secret and log in again.
 

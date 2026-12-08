@@ -15,7 +15,6 @@ from datetime import datetime
 from .rules import (
     AP_CAP,
     AP_PER_DAY,
-    BASES,
     DELIVERY_UNLOCKS,
     DIRECTIONS,
     DROP_COST,
@@ -26,6 +25,7 @@ from .rules import (
     THROW_COST,
     VISION_RADIUS,
     day_starts_between,
+    find_bases,
     king_distance,
     make_item,
     move_cost,
@@ -233,7 +233,7 @@ class TeamState:
 
 @dataclass
 class Game:
-    grid: list  # 25 strings of terrain
+    grid: list  # rows of terrain, all the same length (any width and height)
     players: dict[str, Pos]
     team_of: dict[str, str]  # player -> team id
     teams: dict[str, TeamState]
@@ -248,10 +248,11 @@ class Game:
     @classmethod
     def new(cls, grid, map_items, ap_enabled=True, roster=ROSTER, now=None):
         """A fresh game: every player at their team's base with 20 AP, all items in place."""
-        teams = {team: TeamState(base=BASES[team]) for team in roster}
+        bases = find_bases(grid)
+        teams = {team: TeamState(base=bases[team]) for team in roster}
         for state in teams.values():
-            reveal(state.seen, state.base)
-        players = {p: BASES[team] for team, names in roster.items() for p in names}
+            reveal(grid, state.seen, state.base)
+        players = {p: bases[team] for team, names in roster.items() for p in names}
         return cls(
             grid=grid,
             players=players,
@@ -310,7 +311,7 @@ class Game:
             raise Blocked(player=player, reason=reason, target=target, obstacle=obstacle)
         cost = self._charge(player, move_cost(self.grid, to, self.carrying[player]), "move", to)
         self.players[player] = to
-        reveal(team.seen, to, team.vision_radius)
+        reveal(self.grid, team.seen, to, team.vision_radius)
         return Moved(
             player,
             to,
@@ -425,7 +426,7 @@ class Game:
             effect = Unlocked(DELIVERY_UNLOCKS[name])
         elif name == "vision lens":
             for p in self.members(team_id):
-                reveal(team.seen, self.players[p], team.vision_radius)
+                reveal(self.grid, team.seen, self.players[p], team.vision_radius)
             effect = VisionUp(team.vision_radius)
         elif name == "satchel":
             effect = ApCapUp(team.ap_cap)

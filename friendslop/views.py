@@ -1,6 +1,6 @@
 """Read-only views of the game for one team, as JSON-ready data. No Flask here."""
 
-from .rules import OBSTACLES, RELICS_TO_WIN, SIZE
+from .rules import OBSTACLES, RELICS_TO_WIN, height, width
 
 UNSEEN = "?"
 
@@ -30,7 +30,8 @@ def team_map(game, team):
     state = game.teams[team]
     seen = state.seen
     terrain = [
-        "".join(game.grid[y][x] if (x, y) in seen else UNSEEN for x in range(SIZE)) for y in range(SIZE)
+        "".join(sym if (x, y) in seen else UNSEEN for x, sym in enumerate(row))
+        for y, row in enumerate(game.grid)
     ]
     items = [
         {"x": x, "y": y, "name": item["name"], "weight": item["weight"]}
@@ -56,7 +57,8 @@ def team_map(game, team):
     return {
         "team": team,
         "day": game.day,
-        "size": SIZE,
+        "width": width(game.grid),
+        "height": height(game.grid),
         "base": {"x": state.base[0], "y": state.base[1]},
         "terrain": terrain,
         "items": items,

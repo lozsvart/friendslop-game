@@ -105,6 +105,19 @@ class GameRoundTripTest(StoreTestCase):
         self.assertEqual(self.store.load().players["alice"], (1, 1))
 
 
+class RectangularGameTest(StoreTestCase):
+    def test_a_rectangular_game_round_trips(self):
+        from friendslop.game import Game
+
+        grid = ["A" + "." * 39] + ["." * 40] * 10 + ["." * 39 + "B"]
+        game = Game.new(grid, {(39, 0): "relic"}, now=NOW)
+        self.store.create(game, NOW)
+        loaded = self.store.load()
+        self.assertEqual(loaded.grid, grid)
+        self.assertEqual(loaded.teams["b"].base, (39, 11))
+        self.assertEqual(self.as_json(loaded), self.as_json(game))
+
+
 class EventStoreTest(StoreTestCase):
     def setUp(self):
         super().setUp()

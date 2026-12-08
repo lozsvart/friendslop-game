@@ -4,12 +4,16 @@ from friendslop.rules import (
     EDGE,
     OBSTACLE,
     SQUEEZE,
+    find_bases,
+    height,
     king_distance,
     make_item,
     move_cost,
+    on_map,
     reveal,
     throw_range,
     try_step,
+    width,
 )
 from tests.helpers import FOREST, GRID, PLAINS
 
@@ -55,8 +59,19 @@ class HelpersTest(unittest.TestCase):
 
     def test_reveal_stays_on_the_map(self):
         seen = set()
-        reveal(seen, (0, 0), 2)
+        reveal(GRID, seen, (0, 0), 2)
         self.assertEqual(seen, {(x, y) for x in range(3) for y in range(3)})
+        seen = set()
+        reveal(["A....", "....B"], seen, (4, 1), 2)  # a 5x2 map
+        self.assertEqual(seen, {(x, y) for x in range(2, 5) for y in range(2)})
+
+    def test_on_map_and_bases_of_a_rectangular_map(self):
+        grid = ["..A....", ".......", "B......"]
+        self.assertTrue(on_map(grid, 6, 2) and on_map(grid, 0, 0))
+        self.assertFalse(on_map(grid, 7, 0) or on_map(grid, 0, 3) or on_map(grid, -1, 0))
+        self.assertEqual(find_bases(grid), {"a": (2, 0), "b": (0, 2)})
+        self.assertEqual((width(grid), height(grid)), (7, 3))
+        self.assertEqual(find_bases(GRID), {"a": (0, 0), "b": (24, 24)})
 
 
 if __name__ == "__main__":

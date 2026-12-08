@@ -170,7 +170,9 @@ class MapsTest(AdminTestCase):
         self.assertIn("Wrote the terrain for seed 7 to", out)
         text = self.map.read_text()
         self.assertTrue(
-            text.startswith(f"; Friendslop map, generated: seed 7, generator v{mapgen.GENERATOR_VERSION}")
+            text.startswith(
+                f"; Friendslop map, generated: seed 7, 25x25, generator v{mapgen.GENERATOR_VERSION}"
+            )
         )
         self.assertEqual(parse_map(text), (mapgen.generate(7), {}))  # terrain only, no items
         self.map.write_text(text + "5 5 rope\n")  # finishing it by hand
@@ -178,9 +180,20 @@ class MapsTest(AdminTestCase):
         self.assertEqual(game.grid, mapgen.generate(7))
         self.assertEqual([item["name"] for item in game.items.values()], ["rope"])
 
+    def test_generate_a_rectangular_map(self):
+        self.run_main(
+            "generate-map", "--seed", "3", "--width", "40", "--height", "12", "--out", str(self.map)
+        )
+        grid, items = parse_map(self.map.read_text())
+        self.assertEqual((len(grid[0]), len(grid), items), (40, 12, {}))
+        self.assertIn("--width 40 --height 12", self.map.read_text())
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            admin.main(["generate-map", "--width", "1"])
+        self.assertIn("must be at least 2", err.getvalue())
+
     def test_generate_map_prints_it_with_a_random_seed(self):
         out = self.run_main("generate-map")
-        self.assertRegex(out, r"^; Friendslop map, generated: seed \d+, generator v\d+")
+        self.assertRegex(out, r"^; Friendslop map, generated: seed \d+, 25x25, generator v\d+")
         self.assertIn("[terrain]", out)
 
 

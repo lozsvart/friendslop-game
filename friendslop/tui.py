@@ -42,6 +42,8 @@ SLOW_DOWN = "The server asked to slow down; try again in a moment."
 LOGIN_LOST = (
     "Your login no longer works (the admin may have reset it). Log in again: friendslop login URL SECRET"
 )
+# The smallest map window the terminal must fit; bigger maps scroll to follow the player.
+MIN_VIEW_COLS, MIN_VIEW_ROWS = 10, 8
 HELP = "hjkl move  yubn diagonal  5l repeat  Tab switch  : command  :news  :q quit"
 
 # colour pair ids
@@ -431,19 +433,38 @@ def tile_attr(sym):
     return attr | (curses.A_DIM if sym == "." else 0)
 
 
+def viewport(view, active, rows, cols):
+    """The top-left tile (x0, y0) of a rows x cols window onto the map: centred on the
+    active player, but never past the map's edges."""
+    me = next((p for p in view["players"] if p["name"] == active), None)
+    px, py = (me["x"], me["y"]) if me else (view["base"]["x"], view["base"]["y"])
+
+    def start(centre, shown, total):
+        return max(0, min(centre - shown // 2, total - shown))
+
+    return start(px, cols, view["width"]), start(py, rows, view["height"])
+
+
 def draw(scr, session, prompt=None):
     view, active = session.view, session.active
-    size = view["size"]
+    map_w, map_h = view["width"], view["height"]
     scr.erase()
     own = own_players(view)
-    need_h, need_w = size + 7 + len(own), size * 2 + 4
+    label_w = max(2, len(str(map_h - 1)))  # row numbers
+    left = label_w + 2  # the map's first column on screen
+    chrome_h = 7 + len(own)  # column numbers, player lines, message and help
+    need_h = min(map_h, MIN_VIEW_ROWS) + chrome_h
+    need_w = left + 2 * min(map_w, MIN_VIEW_COLS)
     h, w = scr.getmaxyx()
     if h < need_h or w < need_w:
-        scr.addstr(0, 0, f"Make the terminal at least {need_w}x{need_h} (now {w}x{h}).")
+        scr.addstr(0, 0, f"Make the terminal at least {need_w}x{need_h} (now {w}x{h})."[: max(w - 1, 1)])
         scr.refresh()
         return
+    rows, cols = min(map_h, h - chrome_h), min(map_w, (w - left) // 2)
+    x0, y0 = viewport(view, active, rows, cols)
 
-    scr.addstr(0, 4, " ".join(str(x % 10) for x in range(size)), curses.A_DIM)
+    header = " ".join(str(x % 10) for x in range(x0, x0 + cols))
+    scr.addstr(0, left, header[: max(w - left - 1, 0)], curses.A_DIM)
     names = [p["name"] for p in own]
     occupants = {}  # tile -> own player indexes; enemies as None
     for p in view["players"]:
@@ -451,10 +472,11 @@ def draw(scr, session, prompt=None):
         occupants.setdefault((p["x"], p["y"]), []).append(index)
     items = {(i["x"], i["y"]): ITEM_TYPES[i["name"]][0] for i in view["items"]}
 
-    for y in range(size):
-        scr.addstr(y + 1, 0, f"{y:2d}", curses.A_DIM)
-        for x in range(size):
-            col = 4 + x * 2
+    for y in range(y0, y0 + rows):
+        screen_y = y - y0 + 1
+        scr.addstr(screen_y, 0, f"{y:{label_w}d}", curses.A_DIM)
+        for x in range(x0, x0 + cols):
+            col = left + (x - x0) * 2
             here = occupants.get((x, y))
             if here:
                 mine = [i for i in here if i is not None]
@@ -464,13 +486,13 @@ def draw(scr, session, prompt=None):
                     label = str(mine[0] + 1) if len(here) == 1 else "@"
                     pid = C_ACTIVE if names.index(active) in mine else C_PLAYER
                 attr = curses.color_pair(pid) if curses.has_colors() else curses.A_REVERSE
-                scr.addstr(y + 1, col, label, attr | curses.A_BOLD)
+                scr.addstr(screen_y, col, label, attr | curses.A_BOLD)
             else:
                 sym = items.get((x, y), view["terrain"][y][x])
                 if sym != UNSEEN:
-                    scr.addstr(y + 1, col, sym, tile_attr(sym))
+                    scr.addstr(screen_y, col, sym, tile_attr(sym))
 
-    row = size + 2
+    row = rows + 2
     for i, p in enumerate(own):
         attr = curses.A_BOLD if p["name"] == active else 0
         scr.addstr(row + i, 0, player_line(view, i, p, active, session.me)[: w - 1], attr)
@@ -481,10 +503,11 @@ def draw(scr, session, prompt=None):
     else:
         scr.addstr(row, 0, session.message[: w - 1])
         curses.curs_set(0)
-    scr.addstr(row + 1, 0, HELP, curses.A_DIM)
-    scr.addstr(
-        row + 2, 0, ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items  x enemy", curses.A_DIM
-    )
+    scr.addstr(row + 1, 0, HELP[: w - 1], curses.A_DIM)
+    legend = ". plains  f/h rough  ~ # : obstacles  A/B bases  r p b R * items  x enemy"
+    if (rows, cols) != (map_h, map_w):
+        legend = f"map {map_w}x{map_h}, scrolls with you  " + legend
+    scr.addstr(row + 2, 0, legend[: w - 1], curses.A_DIM)
     scr.addstr(row + 3, 0, status_line(view)[: w - 1])
     if session.overlay is not None:
         draw_overlay(scr, session.overlay, h, w)

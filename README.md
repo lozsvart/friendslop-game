@@ -56,7 +56,7 @@ uv run friendslop --db PATH      # use another game database
 
 Any of these options means local mode; without a saved login, `friendslop` alone does too.
 
-Your team's players are numbered on the map. Players of the other team show as `x` when they stand on a tile your team can see.
+Your team's players are numbered on the map. Players of the other team show as `x` when they stand on a tile your team can see. A map bigger than the terminal scrolls: the window follows the player you're looking at, and the numbers along the edges are the real coordinates.
 
 The game is stored in an SQLite database, `friendslop.db` in the current directory, after every action (see [Game data](#game-data-backups-and-restore)). Only one process can have the game open at a time: local mode refuses to start while the server has the game open.
 
@@ -181,7 +181,7 @@ Maps are text files; the sample map is `friendslop/maps/sample-map.txt`. A map f
 
 ```
 [terrain]
-25 lines of 25 terrain symbols, one per row, y going down
+one line of terrain symbols per row, y going down
 [items]
 x y name        one item per line, e.g. "10 1 relic" or "2 17 bridge kit"
 ```
@@ -195,16 +195,18 @@ x y name        one item per line, e.g. "10 1 relic" or "2 17 bridge kit"
 | `:` | chasm |
 | `A`, `B` | bases |
 
+**Size and bases.** A map can be any width and height; the sample map is 25×25. Every row must be the same length. The map needs exactly one `A` and one `B`: each team starts on, and delivers to, its own base, wherever it's drawn. Positions count from (0, 0) in the top-left corner, x to the right and y down.
+
 Item names: rope, pickaxe, bridge kit, relic, satchel, vision lens, boots, toolkit. Mistakes in the file stop the game with the file name, line number and the problem.
 
 A map isn't checked for playability: when you make one by hand, make sure each team can reach its keys and relics in the right order (rope for rivers, pickaxe for rock walls, bridge kit for chasms). Try it out locally with `uv run friendslop --local --new --map FILE`.
 
 ### Generated terrain
 
-`uv run friendslop-admin generate-map --seed 42 --out map.txt` writes random terrain as a map file, as a starting point for a hand-made map. Without `--seed`, it picks a random seed and prints it. The same seed always gives the same terrain (for the same generator version, written in the file's first line).
+`uv run friendslop-admin generate-map --seed 42 --width 40 --height 20 --out map.txt` writes random terrain as a map file, as a starting point for a hand-made map. The size defaults to 25×25, and each side must be at least 2. Without `--seed`, it picks a random seed and prints it. The same seed and size always give the same terrain (for the same generator version, written in the file's first line).
 
 The terrain is point-symmetric, so both teams get the same map:
-- **Bases:** in their corners, with plains on the 2 tiles around them.
+- **Bases:** A in the top-left corner and B in the bottom-right one, with plains on the 2 tiles around them. Move them by hand if you like.
 - **Terrain:** plains, with forest and hills patches.
 - **Obstacles:** a few straight river, rock wall and chasm lines.
 
@@ -228,7 +230,7 @@ uv run friendslop-admin import friendslop-state.json
 | Command | What it does |
 |---|---|
 | `create-game --players FILE.csv [--map FILE] [--force]` | start a new game and print every login secret; `--force` replaces a game already in the database |
-| `generate-map [--seed N] [--out FILE]` | random terrain without items, to start a hand-made map from (see [Generated terrain](#generated-terrain)) |
+| `generate-map [--seed N] [--width W] [--height H] [--out FILE]` | random terrain without items, to start a hand-made map from (see [Generated terrain](#generated-terrain)) |
 | `reset-secret NAME... \| --all \| --admin` | new secrets for players (or the admin); the old ones stop working |
 | `import FILE.json [--force]` | load an old JSON save; `--force` replaces a game already in the database |
 | `backup [--dir backups] [--keep 14]` | copy the database to `backups/friendslop-YYYYmmdd-HHMMSS.db` and keep the newest 14; safe while the game is running |

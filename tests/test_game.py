@@ -2,11 +2,12 @@ import unittest
 from collections import deque
 
 from friendslop import game as g
-from friendslop.rules import BASES, DIRECTIONS, try_step
+from friendslop.rules import DIRECTIONS, find_bases, try_step
 from tests.helpers import (
     BOOTS,
     BRIDGE_KIT,
     FOREST,
+    GRID,
     LENS,
     PICKAXE,
     PLAINS,
@@ -18,7 +19,7 @@ from tests.helpers import (
     snapshot,
 )
 
-BASE_A, BASE_B = BASES["a"], BASES["b"]
+BASE_A, BASE_B = find_bases(GRID)["a"], find_bases(GRID)["b"]
 
 
 def reachable(game, start, goal):
@@ -417,6 +418,38 @@ class DailyResetTest(unittest.TestCase):
         game.ap["alice"] = 3
         result = game.refresh_ap(self.at("2026-12-08T09:00:00+00:00"))
         self.assertEqual((result.day, game.ap["alice"]), (2, 3))
+
+
+class AnySizeMapTest(unittest.TestCase):
+    """A small rectangular map with the bases in the middle of the top and bottom edges."""
+
+    GRID = [
+        "...A....",
+        "........",
+        "........",
+        "........",
+        "....B...",
+    ]
+
+    def test_play_on_a_small_rectangular_map(self):
+        game = g.Game.new(self.GRID, {(3, 1): "rope"})
+        self.assertEqual((game.teams["a"].base, game.teams["b"].base), ((3, 0), (4, 4)))
+        self.assertEqual(game.players["alice"], (3, 0))
+        self.assertEqual(game.players["erin"], (4, 4))
+        game.move("alice", "s")
+        game.pick("alice")
+        game.move("alice", "n")  # back on the base: the rope is delivered
+        self.assertIn("~", game.teams["a"].unlocked)
+        game.move("erin", "e")
+        with self.assertRaises(g.Blocked):
+            game.move("erin", "s")  # the bottom edge
+        game.players["bob"] = (7, 3)
+        give(game, "bob", "pickaxe")
+        game.throw("bob", "base")  # 4 king-moves away, within the pickaxe's range of 5
+        self.assertIn("#", game.teams["a"].unlocked)
+        self.assertTrue(
+            all(0 <= x < 8 and 0 <= y < 5 for x, y in game.teams["a"].seen)
+        )  # vision stays on the map
 
 
 if __name__ == "__main__":

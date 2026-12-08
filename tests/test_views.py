@@ -1,8 +1,9 @@
 import unittest
 
-from friendslop.rules import SIZE
 from friendslop.views import UNSEEN, UnknownTeam, team_map
-from tests.helpers import RELIC, ROPE, give, new_game, snapshot
+from tests.helpers import GRID, RELIC, ROPE, give, new_game, snapshot
+
+SIZE = len(GRID)
 
 
 def names(view):
@@ -13,6 +14,7 @@ class TeamMapTest(unittest.TestCase):
     def test_only_seen_tiles_show_terrain(self):
         view = team_map(new_game(), "a")
         self.assertEqual(len(view["terrain"]), SIZE)
+        self.assertEqual((view["width"], view["height"]), (25, 25))
         self.assertEqual(view["terrain"][0], "A.." + UNSEEN * 22)
         self.assertEqual(view["terrain"][3], UNSEEN * SIZE)
 
